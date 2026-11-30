@@ -207,23 +207,28 @@ class _Controls extends StatefulWidget {
 
 class _ControlsState extends State<_Controls> {
   Hub get hub => widget.hub;
-  AdbDevice? _adb;
-  (bool, bool, bool)? _radios;
+  // What was found last for this phone: coming back to Inicio shows the controls as they were, not greyed out until
+  // adb answers again (it is asked at once and corrects them).
+  static final _known = <String, (AdbDevice?, (bool, bool, bool)?)>{};
+  late AdbDevice? _adb = _known[widget.phone.id]?.$1;
+  late (bool, bool, bool)? _radios = _known[widget.phone.id]?.$2;
   bool _more = false;
   // The adb notice waits for the first lookup: it flashed on every open even with debugging on.
-  bool _looked = false;
-  Timer? _poll;
+  late bool _looked = _known.containsKey(widget.phone.id);
+  Timer? _first, _poll;
 
   @override
   void initState() {
     super.initState();
     hub.phoneCmd(widget.phone.id, 'state.request');
-    _find();
+    // Starting adb stops this thread for a moment: not while Home is still arriving on screen.
+    _first = Timer(const Duration(milliseconds: 350), _find);
     _poll = Timer.periodic(const Duration(seconds: 5), (_) => _find());
   }
 
   @override
   void dispose() {
+    _first?.cancel();
     _poll?.cancel();
     super.dispose();
   }
@@ -238,6 +243,7 @@ class _ControlsState extends State<_Controls> {
         ? null
         : await PhoneAdb.toggles(d.serial)
               .catchError((_) => (false, false, false));
+    _known[widget.phone.id] = (d, r);
     if (!mounted) return;
     setState(() {
       _adb = d;
@@ -795,6 +801,7 @@ class _TileState extends State<_Tile> {
                                   ),
                                   if (on != null)
                                     MotionFade(
+                                      start: true,
                                       child: Text(
                                         active ? 'Activado' : 'Desactivado',
                                         key: ValueKey(active),

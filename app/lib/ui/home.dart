@@ -134,6 +134,7 @@ class HomeScreen extends StatelessWidget {
             hub,
             () => (
               hub.notifs[id],
+              hub.freshNotifs(id).length,
               hub.info[id]?.notifAccess,
               hub.appIcons.length,
             ),
@@ -505,9 +506,8 @@ class _Hero extends StatelessWidget {
               label: const FitLabel('Enviar archivos'),
             ),
             FilledButton.tonalIcon(
-              onPressed: online
-                  ? () => openClipboard(context, hub, p.id)
-                  : null,
+              // Its history is there without the phone too.
+              onPressed: () => openClipboard(context, hub, p.id),
               icon: const Icon(FluentIcons.clipboard_arrow_right_24_regular, size: 18),
               label: const FitLabel('Portapapeles'),
             ),
@@ -558,7 +558,8 @@ class _Hero extends StatelessWidget {
                   ? (outer.maxWidth - 24) * left / (left + right)
                   : outer.maxWidth,
             );
-            final phoneSize = box.maxWidth < 420 ? 70.0 : 104.0;
+            // Never narrower than the picture: a tight width squeezes it and keeps its height.
+            final phoneSize = box.maxWidth < 420 ? (phone ? 84.0 : 70.0) : 104.0;
             final identity = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -969,6 +970,9 @@ class _RecentState extends State<_Recent> {
             ),
             MotionList(
               children: [
+                for (final b in hub.batches)
+                  if (!b.closed && b.total > 1 && matches(b.incoming))
+                    BatchRow(b, hub, key: ObjectKey(b)),
                 for (final x in active)
                   TransferRow(x, hub, key: ValueKey('x${x.id}')),
                 for (final h in recent)

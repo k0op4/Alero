@@ -4,6 +4,9 @@ import 'package:flutter/material.dart' hide Icon, Text;
 import 'package:flutter/services.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
+import '../batch.dart';
+import '../chats.dart';
+import '../convo.dart';
 import '../hub.dart';
 import '../remote.dart';
 import '../sms_client.dart';
@@ -16,59 +19,6 @@ import 'theme.dart';
 import 'widgets.dart';
 import 'icon.dart';
 import '../l10n.dart';
-
-/// One row of the unified inbox: an SMS/MMS conversation from the phone's store, or a messaging app's
-/// conversation as its notification shows it (only while that notification is on the phone).
-class Convo {
-  Convo.sms(SmsThread t)
-    : key = 'sms:${t.id}',
-      title = t.name.isNotEmpty ? t.name : t.addresses.join(', '),
-      snippet = t.snippet,
-      time = t.date,
-      unread = !t.read,
-      source = 'SMS',
-      thread = t,
-      notif = null;
-  Convo.app(PhoneNotif n, {this.unread = true})
-    : key = 'app:${n.key}',
-      title = n.conversation.isNotEmpty ? n.conversation : n.title,
-      snippet = n.messages.isNotEmpty ? n.messages.last.body : n.text,
-      time = n.time,
-      source = n.app,
-      thread = null,
-      notif = n;
-  final String key, title, snippet, source;
-  final DateTime time;
-  final bool unread;
-  final SmsThread? thread;
-  final PhoneNotif? notif;
-
-  /// What the Mensajes badge shows: the inbox's unread rows, so the badge and the list cannot disagree.
-  static int unreadCount(List<SmsThread> threads, List<PhoneNotif> notifs) =>
-      inbox(threads, notifs).where((c) => c.unread).length;
-
-  /// SMS threads and app chats together, newest first; [query] filters by name or text.
-  static List<Convo> inbox(
-    List<SmsThread> threads,
-    List<PhoneNotif> notifs, [
-    String query = '',
-  ]) {
-    final q = query.trim().toLowerCase();
-    return [
-          for (final t in threads) Convo.sms(t),
-          // With the SMS store loaded the default SMS app's notifications would list (and count) each chat twice.
-          for (final n in notifs.where((n) => n.chat && !(n.sms && threads.isNotEmpty))) Convo.app(n),
-        ]
-        .where(
-          (c) =>
-              q.isEmpty ||
-              c.title.toLowerCase().contains(q) ||
-              c.snippet.toLowerCase().contains(q),
-        )
-        .toList()
-      ..sort((a, b) => b.time.compareTo(a.time));
-  }
-}
 
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen(this.hub, {super.key});
@@ -83,10 +33,6 @@ class _MessagesScreenState extends State<MessagesScreen> {
   SmsClient get sms => hub.sms;
   String? _open;
   final _search = TextEditingController();
-  // Session-only snapshot of recent app conversations. Android is free to
-  // withdraw a notification on reply; that must not erase a visible chat.
-  // Never persist notification content or claim it is a full chat history.
-  final _recentChats = <String, Convo>{};
 
   String? _lastPhone;
 
@@ -114,12 +60,15 @@ class _MessagesScreenState extends State<MessagesScreen> {
       if (mounted) _ensure();
     });
     hub.addListener(_ensure);
+    sms.addListener(_look);
   }
 
   @override
   void dispose() {
     hub.removeListener(_ensure);
-    sms.close();
+    sms.removeListener(_look);
+    // The threads stay (the Mensajes counter reads them); only no conversation is open any more.
+    sms.open = null;
     _search.dispose();
     super.dispose();
   }
@@ -127,6 +76,18 @@ class _MessagesScreenState extends State<MessagesScreen> {
   void _ensure() {
     final p = _phone;
     if (p != null && hub.info[p.id]?.sms == true) sms.start(p.id);
+    _look();
+  }
+
+  /// What is on screen has been seen: the counter drops when a conversation is opened and while it stays open.
+  void _look() {
+    final open = _open;
+    if (open == null || !hub.uiVisible) return;
+    final id = _phone?.id;
+    if (id == null) return;
+    final c = Convo.inbox(hub, id).where((c) => c.key == open).firstOrNull;
+    if (c == null || !c.unread) return;
+    hub.seenConvo(id, chat: c.chat, thread: c.thread);
   }
 
   @override
@@ -160,6 +121,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
                           label: const Text('Llamar'),
                         ),
                       ),
+                    ),
+                  if (phone != null && hub.unreadConvos > 0)
+                    IconButton(
+                      tooltip: tx('Marcar todo como leído'),
+                      onPressed: () => hub.seenAllConvos(phone.id),
+                      icon: const Icon(FluentIcons.mail_read_24_regular),
                     ),
                   if (phone != null && hub.info[phone.id]?.sms == true)
                     IconButton(
@@ -199,34 +166,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
   Widget _body(BuildContext context, pb.Peer phone) {
     final s = Theme.of(context).colorScheme;
     final smsOn = hub.info[phone.id]?.sms == true;
-    final live = Convo.inbox(
-      smsOn ? sms.threads : const [],
-      hub.notifs[phone.id] ?? const [],
-    );
-    for (final conversation in live.where((c) => c.notif != null)) {
-      _recentChats.remove(conversation.key);
-      // Kept only after its notification goes away: by then it is no longer unread.
-      _recentChats[conversation.key] = Convo.app(conversation.notif!, unread: false);
-    }
-    while (_recentChats.length > 50) {
-      _recentChats.remove(_recentChats.keys.first);
-    }
-    final all = <String, Convo>{
-      for (final c in _recentChats.values) c.key: c,
-      for (final c in live) c.key: c,
-    };
-    final q = _search.text.trim().toLowerCase();
-    final list =
-        all.values
-            .where(
-              (c) =>
-                  q.isEmpty ||
-                  c.title.toLowerCase().contains(q) ||
-                  c.snippet.toLowerCase().contains(q),
-            )
-            .toList()
-          ..sort((a, b) => b.time.compareTo(a.time));
-    final open = all[_open];
+    final all = Convo.inbox(hub, phone.id);
+    final q = _search.text.trim();
+    final list = q.isEmpty ? all : Convo.inbox(hub, phone.id, q);
+    final open = all.where((c) => c.key == _open).firstOrNull;
     final notice = phone.state != pb.PeerState.connected
         ? 'El teléfono está sin conexión. Alero se reconecta solo.'
         : !smsOn
@@ -303,10 +246,14 @@ class _MessagesScreenState extends State<MessagesScreen> {
                                 hub,
                                 list[i],
                                 selected: list[i].key == _open,
+                                key: ValueKey(list[i].key),
                                 onTap: () {
-                                  setState(() => _open = list[i].key);
                                   final th = list[i].thread;
-                                  if (th != null) sms.select(th.id);
+                                  setState(() => _open = list[i].key);
+                                  th != null
+                                      ? sms.select(th.id)
+                                      : sms.open = null;
+                                  _look();
                                 },
                               ),
                             ),
@@ -343,6 +290,7 @@ class _ConvoRow extends StatelessWidget {
   const _ConvoRow(
     this.hub,
     this.c, {
+    super.key,
     required this.selected,
     required this.onTap,
   });
@@ -409,11 +357,33 @@ class _ConvoRow extends StatelessWidget {
                           ),
                         ],
                       ),
-                      Text(
-                        '${c.source} · ${c.snippet}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: t.bodySmall?.copyWith(color: s.onSurfaceVariant),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${c.source} · ${c.snippet}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: t.bodySmall?.copyWith(
+                                color: c.unread
+                                    ? s.onSurface
+                                    : s.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          // The rows the counter counts.
+                          if (c.unread)
+                            Padding(
+                              padding: const EdgeInsets.only(left: Gap.s),
+                              child: Semantics(
+                                label: tx('Sin leer'),
+                                child: Badge(
+                                  backgroundColor: s.primary,
+                                  smallSize: 9,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),
@@ -442,10 +412,9 @@ class _ConversationState extends State<_Conversation> {
   final _text = TextEditingController();
   bool _sending = false;
   String? _status;
-  // Only responses acknowledged by Android; not a delivery receipt from
-  // WhatsApp or another destination. Retained in this open conversation.
-  // Each reply keeps the messages that existed when it was sent: its echo is a new one with the same text.
-  final _localReplies = <(ChatMsg, Set<String>)>[];
+
+  /// The files being handed to this conversation.
+  Batch? _files;
   Convo get c => widget.c;
 
   @override
@@ -472,16 +441,59 @@ class _ConversationState extends State<_Conversation> {
     return null;
   }
 
-  /// Chat apps take only text from the computer: the file goes to the phone, and its notification's «Compartir»
-  /// hands it to the chat.
-  Future<void> _attach() async {
-    if (!await widget.hub.send(widget.peerId) || !mounted) return;
-    setState(
-      () => _status = tr(
-        'Enviando al teléfono. Toca «Compartir» en su notificación para mandarlo a {}.',
-        [c.thread != null ? 'SMS' : c.source],
-      ),
-    );
+  /// The chat's notification, when its answer takes files.
+  PhoneNotif? get _takesFiles {
+    final key = c.notif?.key;
+    for (final n in widget.hub.notifs[widget.peerId] ?? const <PhoneNotif>[]) {
+      if (n.key == key && n.files.isNotEmpty) return n;
+    }
+    return null;
+  }
+
+  Future<void> _attach(PhoneNotif chat) async {
+    final b = await widget.hub.attach(widget.peerId, c.title, chat);
+    if (b == null || !mounted) return;
+    setState(() {
+      _files = b;
+      _status = null;
+    });
+  }
+
+  /// What is going on with the files: on their way to the phone, then what the phone could do with them.
+  String? get _fileStatus {
+    final b = _files;
+    if (b == null) return null;
+    if (!b.closed) {
+      return tr('Pasando al teléfono para {}… {} %', [
+        c.title,
+        (b.progress * 100).round(),
+      ]);
+    }
+    if (b.okCount == 0) return b.ended.values.lastOrNull?.error;
+    final how = [
+      for (final e in b.ended.values)
+        if (e.ok) widget.hub.attachResult[e.x.id],
+    ];
+    if (how.contains('failed')) {
+      return tr('El teléfono recibió el archivo, pero no pudo abrir {}.', [
+        c.source,
+      ]);
+    }
+    if (how.contains('notice')) {
+      return tr(
+        'Listo en el teléfono: toca el aviso de Alero para adjuntarlo en {} y pulsa enviar.',
+        [c.source],
+      );
+    }
+    if (how.contains('opened')) {
+      return tr(
+        'Se abrió {} en el teléfono con el archivo: pulsa enviar allí.',
+        [c.source],
+      );
+    }
+    return how.contains(null)
+        ? 'El teléfono prepara el archivo…'
+        : tr('Enviado por {}.', [c.source]);
   }
 
   Future<void> _send() async {
@@ -489,6 +501,7 @@ class _ConversationState extends State<_Conversation> {
     if (_sending || text.trim().isEmpty || _blocked != null) return;
     setState(() {
       _sending = true;
+      _files = null;
       _status = 'Enviando…';
     });
     try {
@@ -497,10 +510,6 @@ class _ConversationState extends State<_Conversation> {
         _status = null;
       } else {
         await widget.hub.replyNotif(widget.peerId, c.notif!.key, text);
-        _localReplies.add((
-          ChatMsg(body: text, time: DateTime.now(), out: true),
-          {for (final m in c.notif!.messages) msgKey(m)},
-        ));
         _status = tr('Android entregó la respuesta a {}.', [c.source]);
       }
       _text.clear();
@@ -519,18 +528,10 @@ class _ConversationState extends State<_Conversation> {
     final s = Theme.of(context).colorScheme;
     final t = Theme.of(context).textTheme;
     final List<ChatMsg>? msgs = c.thread != null
-        ? widget.hub.sms.messages[c.thread!.id]
-        : c.notif!.messages.isNotEmpty
-        ? c.notif!.messages
-        : [
-            ChatMsg(
-              body: c.notif!.text,
-              time: c.notif!.time,
-              out: false,
-              sender: c.notif!.title,
-            ),
-          ];
-    final visibleMsgs = mergeReplies(msgs ?? const [], _localReplies);
+        ? widget.hub.sms.messagesOf(c.thread!.id)
+        : c.chat!.messages;
+    final visibleMsgs = msgs ?? const <ChatMsg>[];
+    final status = _status ?? _fileStatus;
     // A chat app names group conversations apart from the sender (title).
     final n = c.notif;
     final group =
@@ -592,14 +593,22 @@ class _ConversationState extends State<_Conversation> {
                     reverse: true,
                     padding: const EdgeInsets.all(Gap.l),
                     itemCount: visibleMsgs.length,
-                    itemBuilder: (_, i) => QollqeMotion.reveal(
-                      context,
-                      i,
-                      _Bubble(
-                        visibleMsgs[visibleMsgs.length - 1 - i],
+                    // Newest at the bottom (the list starts there). Keyed by message, with no entrance by position:
+                    // a new one changes every other one's position.
+                    findChildIndexCallback: (k) {
+                      final at = visibleMsgs.indexWhere(
+                        (m) => ValueKey(_bubbleKey(m)) == k,
+                      );
+                      return at < 0 ? null : visibleMsgs.length - 1 - at;
+                    },
+                    itemBuilder: (_, i) {
+                      final m = visibleMsgs[visibleMsgs.length - 1 - i];
+                      return _Bubble(
+                        m,
                         showSender: group,
-                      ),
-                    ),
+                        key: ValueKey(_bubbleKey(m)),
+                      );
+                    },
                   ),
           ),
         ),
@@ -620,12 +629,14 @@ class _ConversationState extends State<_Conversation> {
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          IconButton(
-                            tooltip: tx('Adjuntar archivo'),
-                            onPressed: _sending ? null : _attach,
-                            icon: const Icon(FluentIcons.attach_24_regular),
-                          ),
-                          const SizedBox(width: Gap.xs),
+                          if (_takesFiles case final chat?) ...[
+                            IconButton(
+                              tooltip: tx('Adjuntar archivo'),
+                              onPressed: _sending ? null : () => _attach(chat),
+                              icon: const Icon(FluentIcons.attach_24_regular),
+                            ),
+                            const SizedBox(width: Gap.xs),
+                          ],
                           Expanded(
                             // Enter sends; Shift+Enter is a line break.
                             child: CallbackShortcuts(
@@ -667,12 +678,12 @@ class _ConversationState extends State<_Conversation> {
                         ],
                       ),
                       ArcExpand(
-                        expanded: _status != null,
+                        expanded: status != null,
                         child: Padding(
                           padding: const EdgeInsets.only(top: Gap.xs),
                           child: Semantics(
                             liveRegion: true,
-                            child: Text(_status ?? '', style: t.bodySmall),
+                            child: Text(status ?? '', style: t.bodySmall),
                           ),
                         ),
                       ),
@@ -685,8 +696,10 @@ class _ConversationState extends State<_Conversation> {
   }
 }
 
+String _bubbleKey(ChatMsg m) => m.id.isNotEmpty ? m.id : '${m.out}${msgKey(m)}';
+
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.m, {required this.showSender});
+  const _Bubble(this.m, {super.key, required this.showSender});
   final ChatMsg m;
   final bool showSender;
 
@@ -755,37 +768,4 @@ class _Bubble extends StatelessWidget {
       ),
     );
   }
-}
-
-String msgKey(ChatMsg m) => '${m.time.millisecondsSinceEpoch}|${m.body}';
-
-/// The updated notification may carry each reply again, sometimes under the user's own name and with any time
-/// (WhatsApp stamps it with the last incoming message): show every reply once, on the user's side.
-@visibleForTesting
-List<ChatMsg> mergeReplies(
-  List<ChatMsg> msgs,
-  List<(ChatMsg, Set<String>)> replies,
-) {
-  final out = [...msgs];
-  final echoed = <int>{};
-  final pending = <ChatMsg>[];
-  for (final (reply, before) in replies) {
-    var i = -1;
-    for (var j = 0; j < out.length && i < 0; j++) {
-      final m = out[j];
-      if (m.body == reply.body &&
-          !before.contains(msgKey(m)) &&
-          !echoed.contains(j)) {
-        i = j;
-      }
-    }
-    if (i < 0) {
-      pending.add(reply);
-      continue;
-    }
-    echoed.add(i);
-    final m = out[i];
-    if (!m.out) out[i] = ChatMsg(body: m.body, time: m.time, out: true);
-  }
-  return [...out, ...pending];
 }

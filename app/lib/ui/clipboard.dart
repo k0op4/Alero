@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' hide Icon, Text;
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../hub.dart';
+import '../src/rust/api/engine.dart' as pb;
 import 'notifications.dart' show ago;
 import 'theme.dart';
 import 'widgets.dart';
@@ -30,7 +31,14 @@ class _Sheet extends StatelessWidget {
     final s = Theme.of(context).colorScheme;
     return ListenableBuilder(
       listenable: hub,
-      builder: (context, _) => SafeArea(
+      builder: (context, _) {
+        final online = hub.peers.any(
+          (p) =>
+              p.id == peerId &&
+              p.trusted &&
+              p.state == pb.PeerState.connected,
+        );
+        return SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(
             maxHeight: MediaQuery.sizeOf(context).height * 0.7,
@@ -47,12 +55,22 @@ class _Sheet extends StatelessWidget {
               ),
               const SizedBox(height: Gap.l),
               FilledButton.icon(
-                onPressed: () => hub.sendClipboard(peerId),
+                onPressed: online ? () => hub.sendClipboard(peerId) : null,
                 icon: const Icon(FluentIcons.clipboard_arrow_right_24_regular, size: 18),
                 label: const Text('Enviar mi portapapeles'),
               ),
               const SizedBox(height: Gap.l),
-              Text('Historial', style: t.titleSmall),
+              Row(
+                children: [
+                  Expanded(child: Text('Historial', style: t.titleSmall)),
+                  if (hub.clips.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: hub.clearClips,
+                      icon: const Icon(FluentIcons.delete_24_regular, size: 18),
+                      label: const Text('Borrar historial'),
+                    ),
+                ],
+              ),
               const SizedBox(height: Gap.xs),
               MotionFade(
                 child: hub.clips.isEmpty
@@ -96,7 +114,8 @@ class _Sheet extends StatelessWidget {
             ],
           ),
         ),
-      ),
+        );
+      },
     );
   }
 }

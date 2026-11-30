@@ -272,6 +272,11 @@ struct Xfer {
     sock: Mutex<Option<TcpStream>>,
 }
 
+/// Where an outgoing transfer reads from (see `Engine::transfer_source`).
+fn source_path(x: &Xfer) -> Option<PathBuf> {
+    (!x.incoming && !x.src.is_empty() && !x.src.starts_with("fd:")).then(|| PathBuf::from(&x.src))
+}
+
 struct Meter {
     t: Instant,
     b: Option<u64>,
@@ -1531,6 +1536,16 @@ impl Engine {
         });
     }
 
+    /// The file a running outgoing transfer reads from, for a preview. None for a received file or a source without a
+    /// path (`fd:`), and once the transfer is over.
+    pub fn transfer_source(&self, id: &str) -> Option<PathBuf> {
+        if let Some(x) = lk(&self.inner.xfers).get(id) {
+            return source_path(x);
+        }
+        // A small file can be over before anyone asks: the history keeps where it was sent from.
+        self.inner.store.history().into_iter().find(|h| h.id == id && !h.incoming && !h.path.is_empty()).map(|h| PathBuf::from(h.path))
+    }
+
     pub fn history(&self) -> Vec<HistoryEntry> {
         self.inner.store.history()
     }
@@ -1594,6 +1609,23 @@ fn allow_pair_try(tries: &mut HashMap<Option<IpAddr>, (Instant, u32)>, ip: IpAdd
         tries.entry(k).or_insert((now, 0)).1 += 1;
     }
     true
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    fn xfer(incoming: bool, src: &str) -> Xfer {
+        Xfer { id: "x".into(), peer_id: "p".into(), peer_name: "P".into(), name: "n".into(), size: 1, incoming, src: src.into(), cancel: Arc::new(AtomicBool::new(false)), sock: Mutex::new(None) }
+    }
+
+    #[test]
+    fn only_an_outgoing_transfer_with_a_real_path_has_a_source() {
+        assert_eq!(source_path(&xfer(false, "C:/a/b.png")), Some(PathBuf::from("C:/a/b.png")));
+        assert_eq!(source_path(&xfer(true, "C:/a/b.png")), None);
+        assert_eq!(source_path(&xfer(false, "fd:12")), None);
+        assert_eq!(source_path(&xfer(false, "")), None);
+    }
 }
 
 #[cfg(test)]

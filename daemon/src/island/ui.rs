@@ -16,7 +16,9 @@ use super::airdrop::{self, AirDrop};
 use super::link::{Alert, LinkAlerts};
 use super::gfx::{color, icon, icon_filled, mix, Canvas, Fonts, Icon, Image, Rgb, Weight, R};
 use super::model::{Model, Notice, XState};
+use crate::batch::Batch;
 use super::motion::{Motion, Spring, Style};
+use super::mosaic::{self, Mosaic};
 use super::pc::{Agent, Work};
 use crate::lang::t;
 
@@ -58,12 +60,16 @@ enum Live {
     Call,
     /// The call just ended (for a moment): how long it lasted in seconds, -1 if it was never answered.
     CallEnded(i64),
+    /// Several files are on their way to or from a phone: the progress of all of them.
+    Xfer,
     /// Claude Code or Codex is working on this computer.
     Agent(Agent),
     /// It just stopped (for a moment).
     AgentDone(Agent),
 }
 
+/// How long after its last file ended a group still shows in the closed island (its tick).
+const LINGER: f64 = 2.2;
 const DANGER: Rgb = [255, 69, 58];
 const SUCCESS: Rgb = [48, 209, 88];
 
@@ -183,6 +189,8 @@ pub enum Cmd {
     Keyboard(bool),
     /// Decode a received photo's preview (answered with [`Island::set_thumb`]).
     Thumb { id: String, path: PathBuf },
+    /// A preview for a tile of a group: the file received (its saved path), or None for one being sent (the engine knows it).
+    BatchThumb { id: String, path: Option<PathBuf> },
     /// A received file: open it with its app, show it in its folder, or delete the computer's copy.
     OpenFile(PathBuf),
     ShowFile(PathBuf),
@@ -264,6 +272,13 @@ struct Ui {
     /// File names waiting for TransferStarted, and the progress of each transfer in this drop.
     air_pending: Vec<String>,
     air_files: HashMap<String, f32>,
+    /// Several files were dropped: once they fly in, the card turns into the group's mosaic (0..1, the fade).
+    air_many: bool,
+    air_xf: f32,
+    /// The mosaic card drawn on its own while it fades in over the airdrop card (made when needed, freed after).
+    scratch: Option<Canvas>,
+    /// The tiles of the group on screen (or in the closed island), with their previews.
+    mosaic: Mosaic,
     /// Seconds since a device alert was shown (the stagger of its icon, badge and text); NOTE_AGE_DONE: finished.
     note_age: f32,
     /// How much of the compact island's content shows (0..1), and the last thing it showed: it fades out with it.
@@ -311,6 +326,10 @@ impl Ui {
             air_thumb: None,
             air_pending: Vec::new(),
             air_files: HashMap::new(),
+            air_many: false,
+            air_xf: 0.0,
+            scratch: None,
+            mosaic: Mosaic::default(),
             note_age: NOTE_AGE_DONE,
             live_a: 0.0,
             live_last: None,
@@ -382,6 +401,8 @@ pub struct Island {
     want: View,
     swap: bool,
     note: Note,
+    /// The notification the note shows, when it shows one.
+    note_key: Option<String>,
     w: Spring,
     h: Spring,
     content: Spring,
@@ -470,6 +491,7 @@ impl Island {
             want: View::Page(Page::Home),
             swap: false,
             note: Note::default(),
+            note_key: None,
             w: Spring::new(PEEK.0, motion.expand.0, motion.expand.1),
             h: Spring::new(PEEK.1, motion.expand.0, motion.expand.1),
             content: Spring::new(0.0, motion.content.0, motion.content.1),
@@ -605,6 +627,10 @@ impl Island {
                 return Some(Live::CallEnded(self.call_end.1));
             }
         }
+        let m = &self.cfg.modules;
+        if self.model.batches.shown(self.clock, LINGER).is_some_and(|b| if b.incoming { m.incoming } else { m.send }) {
+            return Some(Live::Xfer);
+        }
         if self.lyric_live() {
             return Some(Live::Lyric);
         }
@@ -730,6 +756,17 @@ impl Island {
             self.reason = Reason::Event(Some(self.life));
         }
         self.dirty = true;
+    }
+
+    /// The answer to [`Cmd::BatchThumb`].
+    pub fn set_batch_thumb(&mut self, id: &str, img: Option<Image>) {
+        self.ui.mosaic.put_thumb(id, img);
+        self.dirty = true;
+    }
+
+    /// The group of the files dropped on the island, once it has several files.
+    fn air_batch<'a>(ui: &Ui, m: &'a Model) -> Option<&'a Batch> {
+        ui.air_files.keys().find_map(|id| m.batches.find(id)).filter(|b| b.n() > 1)
     }
 
     /// The answer to [`Cmd::AskPcVolume`].
@@ -948,17 +985,59 @@ impl Island {
             }
         }
         busy |= self.ui.air.update(dt);
+        // Several files dropped: once they have flown in and the group exists, the card fades into its mosaic.
+        let flown = matches!(self.ui.air.stage, airdrop::Stage::Send | airdrop::Stage::Done | airdrop::Stage::Failed);
+        let group = self.ui.air_many && Self::air_batch(&self.ui, &self.model).is_some();
+        if group && flown && self.ui.air_xf < 1.0 {
+            self.ui.air_xf = if self.motion.style == Style::Off { 1.0 } else { (self.ui.air_xf + dt / 0.22).min(1.0) };
+            busy = true;
+        }
+        if self.ui.air_xf >= 1.0 {
+            self.ui.scratch = None;
+        }
         if let Some(age) = self.ui.air.done_for() {
-            let hold = if self.ui.air.stage == airdrop::Stage::Failed { 4.0 } else { 1.2 };
-            if age > hold && self.phase == Phase::Open && self.shown == View::Drop {
+            // The mosaic's end (its wave and tick) needs longer than the phone's check, and the card does not leave
+            // while a file of the group is still going.
+            let mosaic_on = self.ui.air_xf > 0.5;
+            let going = mosaic_on && Self::air_batch(&self.ui, &self.model).is_some_and(|b| !b.closed);
+            let hold = if self.ui.air.stage == airdrop::Stage::Failed { 4.0 } else if mosaic_on { 2.8 } else { 1.2 };
+            if age > hold && self.phase == Phase::Open && self.shown == View::Drop && !going {
                 self.close();
             }
-            if age > hold + 0.6 {
+            if age > hold + 0.6 && !going {
                 self.ui.air.reset();
                 self.ui.air_thumb = None;
                 self.ui.air_files.clear();
                 self.ui.air_pending.clear();
+                self.ui.air_many = false;
+                self.ui.air_xf = 0.0;
+                self.ui.scratch = None;
             }
+        }
+        // The mosaic follows the group on screen (the one the open card shows, else the closed island's).
+        self.ui.mosaic.set_reduced(self.motion.style == Style::Off);
+        let batch = match &self.want {
+            View::Drop if self.ui.air_xf > 0.0 => Self::air_batch(&self.ui, &self.model),
+            View::Transfer(id) => self.model.batches.find(id).filter(|b| b.n() > 1),
+            _ => None,
+        }
+        .or_else(|| self.model.batches.shown(self.clock, LINGER));
+        match batch {
+            Some(b) => {
+                self.ui.mosaic.sync(b);
+                if let Some((id, path)) = self.ui.mosaic.want_thumb(b) {
+                    self.cmds.push(Cmd::BatchThumb { id, path });
+                }
+                let card = self.phase == Phase::Open && self.content.value > 0.4 && match &self.shown {
+                    View::Transfer(id) => self.model.batches.find(id).is_some_and(|x| x.key() == self.ui.mosaic.key()),
+                    View::Drop => self.ui.air_xf > 0.0,
+                    _ => false,
+                };
+                busy |= self.ui.mosaic.update(dt, card);
+            }
+            // The group was forgotten: so are its previews.
+            None if !self.ui.mosaic.key().is_empty() && self.model.batches.find(self.ui.mosaic.key()).is_none() => self.ui.mosaic.reset(""),
+            None => {}
         }
         if self.ui.replying.is_some() {
             // The caret blinks.
@@ -1060,11 +1139,14 @@ impl Island {
         // Dropped during a send: it joins that send (the card waits for these too) instead of forgetting the first.
         if self.ui.air.active() && !matches!(self.ui.air.stage, airdrop::Stage::Done | airdrop::Stage::Failed) {
             self.ui.air_pending.extend(names);
+            self.ui.air_many = true;
             self.cmds.push(Cmd::SendFiles(files));
             self.life = self.life.max(2.0);
             return;
         }
         self.ui.air_pending = names;
+        self.ui.air_many = files.len() > 1;
+        self.ui.air_xf = 0.0;
         self.ui.air_files.clear();
         self.ui.air_thumb = None;
         let name = self.ui.air_pending[0].clone();
@@ -1310,8 +1392,29 @@ impl Island {
         }
     }
 
+    /// A file ended on its own: its preview is made and its card waits for a choice (or goes).
+    fn xfer_ended(&mut self, id: &str, ok: bool) {
+        let local = self.model.xfers.iter().find(|x| x.id == id).is_some_and(|x| x.local());
+        // A saved file gets a preview: made off this thread, the card shows it when ready.
+        if let Some(p) = self.model.xfers.iter().find(|x| x.id == id).and_then(|x| x.saved()) {
+            self.cmds.push(Cmd::Thumb { id: id.to_string(), path: p.to_path_buf() });
+        }
+        let on_card = self.phase == Phase::Open && self.shown == View::Transfer(id.to_string());
+        if local && ok && self.cfg.modules.pc && self.phase != Phase::Open {
+            let secs = self.xfer_life(id);
+            self.open_event(View::Transfer(id.to_string()), Some(secs));
+        } else if on_card {
+            self.life = self.xfer_life(id);
+            self.reason = Reason::Event(Some(self.life));
+        }
+    }
+
     /// How long a finished transfer's card stays: a received file waits for a choice, a failure for a read.
     fn xfer_life(&self, id: &str) -> f32 {
+        if let Some(b) = self.model.batches.find(id).filter(|b| b.n() > 1) {
+            // A received group waits for the folder button like a received file waits for its choice.
+            return if b.failed() > 0 { 4.0 } else if b.incoming && b.ok() > 0 { self.cfg.event_secs as f32 } else { 2.4 };
+        }
         match self.model.xfers.iter().find(|x| x.id == id) {
             Some(x) if x.saved().is_some() => self.cfg.event_secs as f32,
             Some(x) if matches!(x.state, XState::Failed(_)) => 4.0,
@@ -1321,7 +1424,9 @@ impl Island {
 
     /// A choice on a received file: the command with its saved path, then the card goes.
     fn file_cmd(&mut self, id: &str, make: fn(PathBuf) -> Cmd) {
-        if let Some(p) = self.model.xfers.iter().find(|x| x.id == id).and_then(|x| x.path.clone()) {
+        // A group's folder button names its first file; the list of transfers may have forgotten it.
+        let saved = self.model.xfers.iter().find(|x| x.id == id).and_then(|x| x.path.clone());
+        if let Some(p) = saved.or_else(|| self.model.batches.find(id).and_then(|b| b.items.iter().find_map(|i| i.path.clone()))) {
             self.cmds.push(make(p));
         }
         self.close();
@@ -1353,7 +1458,11 @@ impl Island {
                 self.close();
             }
             Act::Cancel(id) => {
-                self.cmds.push(Cmd::Cancel(id));
+                // On a group's card it cancels every file still moving.
+                match self.model.batches.find(&id).filter(|b| b.n() > 1) {
+                    Some(b) => self.cmds.extend(b.items.iter().filter(|i| i.fin == crate::batch::Fin::Running).map(|i| Cmd::Cancel(i.id.clone()))),
+                    None => self.cmds.push(Cmd::Cancel(id)),
+                }
                 self.close();
             }
             Act::Call(k) => {
@@ -1581,24 +1690,62 @@ impl Island {
                     if let Some(progress) = self.ui.air_files.get_mut(&id) {
                         if ok { *progress = 1.0; } else { self.ui.air.finish(false); }
                     }
-                    let local = self.model.xfers.iter().find(|x| x.id == id).is_some_and(|x| x.local());
-                    // A saved file gets a preview: made off this thread, the card shows it when ready.
-                    if let Some(p) = self.model.xfers.iter().find(|x| x.id == id).and_then(|x| x.saved()) {
-                        self.cmds.push(Cmd::Thumb { id: id.clone(), path: p.to_path_buf() });
+                    // A file of a group does not end alone: the group's card ends once, with `BatchDone`. Nor does a
+                    // received one: another may be about to join, so its end waits for the batch to close.
+                    if self.model.batches.find(&id).is_some_and(|b| b.n() > 1) || self.model.held(&id) {
+                        continue;
                     }
-                    let on_card = self.phase == Phase::Open && self.shown == View::Transfer(id.clone());
-                    if local && ok && m.pc && self.phase != Phase::Open {
-                        let secs = self.xfer_life(&id);
-                        self.open_event(View::Transfer(id.clone()), Some(secs));
-                    } else if on_card {
-                        self.life = self.xfer_life(&id);
+                    self.xfer_ended(&id, ok);
+                }
+                Notice::BatchDone(key) => {
+                    // A lone received file shows its end now (see `Model::held`).
+                    if self.model.batches.find(&key).is_some_and(|b| b.n() == 1 && b.incoming) && m.incoming {
+                        self.xfer_ended(&key, self.model.batches.find(&key).is_some_and(|b| b.ok() == 1));
+                        continue;
+                    }
+                    let Some(b) = self.model.batches.find(&key).filter(|b| b.n() > 1).cloned() else { continue };
+                    // Files dropped on the island end on its own card while it is up (once it folded into the closed
+                    // island, the group says so like any other); a direction the user switched off stays quiet.
+                    let on_drop_card = self.phase != Phase::Closed && self.want == View::Drop && b.items.iter().any(|i| self.ui.air_files.contains_key(&i.id));
+                    if on_drop_card || !(if b.incoming { m.incoming } else { m.send }) {
+                        continue;
+                    }
+                    if self.phase == Phase::Open && self.shown == View::Transfer(key.clone()) {
+                        self.life = self.xfer_life(&key);
                         self.reason = Reason::Event(Some(self.life));
+                    } else if self.phase == Phase::Closed {
+                        // Folded: it opens on the whole mosaic for a moment (its tiles arrive and the wave runs).
+                        let life = self.xfer_life(&key).max(3.4);
+                        self.open_event(View::Transfer(key.clone()), Some(life));
+                    } else {
+                        let (n, bad) = (b.n(), b.failed());
+                        let text = if bad == 0 { b.sent() } else { b.partial() };
+                        self.show_note(Note { icon: Some(if bad == 0 { Icon::Check } else { Icon::Close }), title: text, text: b.peer_name.clone(), good: bad == 0 && n > 0, w: 0.0, img: None, badge: None, avatar: None, notif: false });
+                    }
+                }
+                Notice::NotifGone(key) => {
+                    for map in [&mut self.ui.rows, &mut self.ui.swipe_back] {
+                        map.remove(&key);
+                    }
+                    self.ui.gone.remove(&key);
+                    self.ui.replied.remove(&key);
+                    self.ui.read.remove(&key);
+                    if self.ui.replying.as_deref() == Some(key.as_str()) {
+                        self.stop_reply();
+                    }
+                    // The note that was showing it goes with it.
+                    if self.note_key.as_deref() == Some(key.as_str()) {
+                        self.note_key = None;
+                        if self.phase == Phase::Open && self.want == View::Note {
+                            self.close();
+                        }
                     }
                 }
                 Notice::Notif(key) if m.notifications => {
                     if let Some(n) = self.model.notifs.iter().find(|n| n.key == key) {
                         let note = Note { icon: Some(Icon::Bell), title: [n.app.as_str(), n.title.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" · "), text: n.text.clone(), good: false, w: 0.0, img: self.model.icon(&n.pkg).cloned(), badge: None, avatar: n.avatar.clone(), notif: true };
                         self.show_note_for(note, self.cfg.event_secs as f32);
+                        self.note_key = self.cfg.auto_expand.then_some(key);
                     }
                 }
                 Notice::Link(id, name, up) => self.links.push(self.clock, Alert { id, name, up }),
@@ -1643,6 +1790,7 @@ impl Island {
         let text = self.fonts.measure(&note.title, 14.0, Weight::Bold).max(self.fonts.measure(&note.text, 12.5, Weight::Regular));
         note.w = (PAD + 52.0 + text + PAD + 8.0).clamp(280.0, 440.0);
         self.note = note;
+        self.note_key = None;
         // A note never replaces something that asks for an answer.
         if self.phase == Phase::Open && self.shown.rank() > View::Note.rank() && self.want.rank() > View::Note.rank() {
             return;
@@ -1658,6 +1806,10 @@ impl Island {
                     self.ui.air_files.insert(id.clone(), x.fraction());
                     return;
                 }
+            }
+            // The rest of a group rides on the card its first file opened (which the user may have left).
+            if self.model.batch_key(id) != *id {
+                return;
             }
         }
         if self.ui.land.is_some_and(|t| t < 0.65) && matches!(v, View::Transfer(_)) {
@@ -1832,6 +1984,9 @@ impl Island {
             View::Call => (384.0, 92.0),
             View::Offer => (384.0, 136.0),
             View::Transfer(id) => match m.xfers.iter().find(|x| &x.id == id) {
+                // A group has the airdrop card's size, so one turns into the other without a resize.
+                _ if m.batches.find(id).is_some_and(|b| b.n() > 1) => airdrop::SIZE,
+                _ if m.held(id) => (384.0, 92.0),
                 Some(x) if x.saved().is_some() => (440.0, 156.0),
                 _ => (384.0, 92.0),
             },
@@ -1872,6 +2027,12 @@ impl Island {
     pub fn update(&mut self, dt: f32) -> Status {
         self.clock += dt as f64;
         let dt = dt.min(0.1);
+        // A group of transfers is over once nothing runs and no other file joined in time.
+        self.model.now = self.clock;
+        let over: Vec<Notice> = self.model.batches.poll(self.clock).into_iter().map(Notice::BatchDone).collect();
+        if !over.is_empty() {
+            self.notices(over);
+        }
         if let Some((i, left)) = self.copied {
             if left - dt <= 0.0 {
                 self.copied = None;
@@ -1919,6 +2080,10 @@ impl Island {
             // The equalizer and a call's pulse run every frame: skipping frames lets the loop sleep 100 ms between
             // them (measured: ~9 fps). About 2 % of a core while they show.
             if matches!(live, Some(Live::Media | Live::Call)) {
+                self.dirty = true;
+            }
+            // The group's progress ring moves as bytes arrive: ten frames a second are plenty.
+            if matches!(live, Some(Live::Xfer)) && (self.clock * 10.0).floor() != ((self.clock - dt as f64) * 10.0).floor() {
                 self.dirty = true;
             }
             // The agent's pixel creature moves about 12 times a second: frames only at those ticks.
@@ -2045,7 +2210,12 @@ impl Island {
         }
         // A transfer that ended while another view was on screen leaves the card without an end: let it go.
         if let (Phase::Open, View::Transfer(id), Reason::Event(None)) = (self.phase, &self.shown, self.reason) {
-            if !self.model.xfers.iter().any(|x| &x.id == id && x.state == XState::Running) {
+            let moving = match self.model.batches.find(id).filter(|b| b.n() > 1) {
+                Some(b) => !b.closed,
+                None if self.model.held(id) => true,
+                None => self.model.xfers.iter().any(|x| &x.id == id && x.state == XState::Running),
+            };
+            if !moving {
                 self.life = self.xfer_life(id);
                 self.reason = Reason::Event(Some(self.life));
             }
@@ -2100,6 +2270,7 @@ impl Island {
 
     pub fn release_buffers(&mut self) {
         self.layer = None;
+        self.ui.scratch = None;
     }
 
     /// A short message from the executor (a file that could not be sent, say).
@@ -2164,8 +2335,7 @@ impl Island {
         let pal = self.palette();
         let pill = self.pill();
         // Bottom corners grow with the island (14 on a slim bar, 32 on a full card); the ears follow them.
-        let radius = (pill.h / 2.0).min(10.0 + pill.h * 0.16).min(MAX_RADIUS);
-        let shape = super::gfx::notch(pill, radius, radius * 0.68);
+        let shape = body_shape(pill);
         #[cfg(test)]
         { self.profile[0] = profile_at.elapsed().as_secs_f64() * 1000.0; profile_at = Instant::now(); }
         // While a file is being carried, the pixels above and around the island are made (all but) invisible but
@@ -2175,12 +2345,7 @@ impl Island {
         }
         // Body, hanging from the top edge, and a hairline rim so the black does not melt into a dark window.
         if let Some(p) = &shape {
-            if pal.bg2 != pal.bg {
-                // Dark at the top, glowing with the cover's colour towards the bottom.
-                cv.fill_path_vgradient(p, color(pal.bg, 1.0), color(pal.bg2, 1.0), pill.y + pill.h * 0.35, pill.y + pill.h * 1.3, None);
-            } else {
-                cv.fill_path(p, color(pal.bg, 1.0), None);
-            }
+            paint_body(cv, p, &pal, pill);
             cv.stroke_path(p, color(pal.fg, 0.10), 0.9, None);
         }
         #[cfg(test)]
@@ -2191,8 +2356,8 @@ impl Island {
             let n = self.ui.near.value.clamp(0.0, 1.0);
             if n > 0.25 {
                 // A file on its way: only the send card's phone, small, so a button held for something else says nothing more.
-                AirDrop::draw_hint(cv, (pill.cx(), pill.cy()), pal.fg, pal.accent, ((n - 0.25) / 0.5).clamp(0.0, 1.0));
-            } else if self.ui.air.active() && !matches!(self.live(), Some(Live::Call | Live::CallEnded(_))) {
+                AirDrop::draw_hint(cv, pill, pal.fg, pal.accent, ((n - 0.25) / 0.5).clamp(0.0, 1.0));
+            } else if self.ui.air.active() && !matches!(self.live(), Some(Live::Call | Live::CallEnded(_))) && !(self.ui.air_many && Self::air_batch(&self.ui, &self.model).is_some()) {
                 let a = ((pill.w - PEEK.0) / (LIVE.0 - PEEK.0)).clamp(0.0, 1.0).powi(2);
                 self.ui.air.draw_pill(cv, pill, self.ui.air_thumb.as_ref(), pal.fg, pal.accent, a);
             } else if let Some(l) = self.live().or(self.ui.live_last).filter(|_| self.ui.live_a > 0.0) {
@@ -2206,7 +2371,7 @@ impl Island {
                 if a > 0.02 {
                     let lyric = (self.lyric_text(), self.ui.lyric_prev.clone(), smooth(self.ui.lyric_t));
                     let mut d = Draw { cv, fonts: &mut self.fonts, hits: &mut self.hits, pal: &pal, pointer: None, pressed: None };
-                    draw_live(&mut d, &self.model, self.player_pc, l, pill, a, self.clock, &lyric, look);
+                    draw_live(&mut d, &self.model, self.player_pc, l, pill, a, self.clock, &lyric, look, &self.ui.mosaic);
                 }
             }
             return;
@@ -2221,7 +2386,7 @@ impl Island {
             if a > 0.02 {
                 let lyric = (self.lyric_text(), self.ui.lyric_prev.clone(), smooth(self.ui.lyric_t));
                 let mut d = Draw { cv, fonts: &mut self.fonts, hits: &mut self.hits, pal: &pal, pointer: None, pressed: None };
-                draw_live(&mut d, &self.model, self.player_pc, l, pill, a, self.clock, &lyric, look);
+                draw_live(&mut d, &self.model, self.player_pc, l, pill, a, self.clock, &lyric, look, &self.ui.mosaic);
                 self.hits.clear();
             }
         }
@@ -2277,14 +2442,50 @@ impl Island {
             View::Page(Page::Controls) => draw_controls(&mut d, &self.model, &self.cfg.controls, body, self.clock < self.wifi_confirm, &self.ui, pc_ctl),
             View::Call => draw_call(&mut d, &self.model, body),
             View::Offer => draw_offer(&mut d, &self.model, body),
-            View::Transfer(id) => draw_transfer(&mut d, &self.model, body, id, self.clock),
+            View::Transfer(id) => draw_transfer(&mut d, &self.model, body, id, self.clock, &self.ui.mosaic),
             View::Note => draw_note(&mut d, &self.note, body, self.ui.note_age),
             View::Drop => {
                 let look = airdrop::Look { fg: pal.fg, accent: pal.accent, on: pal.on_accent, thumb: self.ui.air_thumb.as_ref() };
-                self.ui.air.draw(d.cv, d.fonts, body, &look);
+                let xf = self.ui.air_xf;
+                match Self::air_batch(&self.ui, &self.model).filter(|_| xf > 0.0) {
+                    Some(b) if xf >= 1.0 => draw_batch(&mut d, b, body, b.key(), &self.ui.mosaic, self.clock as f32),
+                    // Fading: the group's card is drawn apart, on a body of its own, and laid over the airdrop card.
+                    Some(b) => {
+                        self.ui.air.draw(d.cv, d.fonts, body, &look);
+                        let mut sc = match self.ui.scratch.take() {
+                            Some(c) if c.width_px() == d.cv.width_px() && c.height_px() == d.cv.height_px() => c,
+                            _ => Canvas { pm: Pixmap::new(d.cv.width_px(), d.cv.height_px()).expect("layer"), k: d.cv.k },
+                        };
+                        sc.clear();
+                        if let Some(p) = body_shape(body) {
+                            paint_body(&mut sc, &p, d.pal, body);
+                            sc.stroke_path(&p, color(d.pal.fg, 0.10), 0.9, None);
+                        }
+                        let mut d2 = Draw { cv: &mut sc, fonts: &mut *d.fonts, hits: &mut *d.hits, pal: d.pal, pointer: d.pointer, pressed: d.pressed };
+                        draw_batch(&mut d2, b, body, b.key(), &self.ui.mosaic, self.clock as f32);
+                        d.cv.blit_area(&sc.pm, body.inflate(2.0), xf, 1.0, body.cx(), body.cy(), None);
+                        self.ui.scratch = Some(sc);
+                    }
+                    None => self.ui.air.draw(d.cv, d.fonts, body, &look),
+                }
             }
         }
 
+    }
+}
+
+/// The island's outline at size `pill`: bottom corners grow with it (14 on a slim bar, 32 on a full card), the ears follow.
+fn body_shape(pill: R) -> Option<tiny_skia::Path> {
+    let radius = (pill.h / 2.0).min(10.0 + pill.h * 0.16).min(MAX_RADIUS);
+    super::gfx::notch(pill, radius, radius * 0.68)
+}
+
+fn paint_body(cv: &mut Canvas, p: &tiny_skia::Path, pal: &Pal, pill: R) {
+    if pal.bg2 != pal.bg {
+        // Dark at the top, glowing with the cover's colour towards the bottom.
+        cv.fill_path_vgradient(p, color(pal.bg, 1.0), color(pal.bg2, 1.0), pill.y + pill.h * 0.35, pill.y + pill.h * 1.3, None);
+    } else {
+        cv.fill_path(p, color(pal.bg, 1.0), None);
     }
 }
 
@@ -2401,13 +2602,13 @@ impl Draw<'_> {
 }
 
 /// Smoothstep: eases in and out.
-fn smooth(x: f32) -> f32 {
+pub(super) fn smooth(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
 
 /// Back-out ease: overshoots a little and settles (a pop).
-fn back_out(x: f32) -> f32 {
+pub(super) fn back_out(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0) - 1.0;
     1.0 + x * x * (2.7 * x + 1.7)
 }
@@ -3241,7 +3442,7 @@ fn badged(d: &mut Draw, pic: &Image, radius: f32, app: Option<&Image>, r: R, a: 
     }
 }
 
-fn draw_live(d: &mut Draw, m: &Model, pref: Option<bool>, l: Live, pill: R, a: f32, clock: f64, lyric: &(String, String, f32), look: (f32, f32, f32)) {
+fn draw_live(d: &mut Draw, m: &Model, pref: Option<bool>, l: Live, pill: R, a: f32, clock: f64, lyric: &(String, String, f32), look: (f32, f32, f32), mo: &Mosaic) {
     let cy = pill.cy();
     match l {
         Live::Lyric => {
@@ -3279,6 +3480,25 @@ fn draw_live(d: &mut Draw, m: &Model, pref: Option<bool>, l: Live, pill: R, a: f
                 let h = snap(4.0 + 12.0 * wave.clamp(0.0, 1.0));
                 let x = snap(pill.right() - 14.0 - (3 - i) as f32 * 5.5 - 1.5);
                 d.cv.squircle(R::new(x, snap(cy - h / 2.0), w, h), w / 2.0, color(d.pal.accent, a), None);
+            }
+        }
+        Live::Xfer => {
+            let Some(b) = m.batches.shown(clock, LINGER) else { return };
+            // The first files' tiles stacked at the left; the text and the ring as for any other group.
+            mo.draw_stack(d.cv, b, pill.x + 14.0, cy, &mosaic::Look { fg: d.pal.fg, bg: d.pal.bg, chip: d.pal.chip, accent: d.pal.accent, on: d.pal.on_accent }, a);
+            let c = (pill.right() - 20.0, cy);
+            let x = pill.x + 14.0 + 22.0 + 12.0 * (b.n().min(3) - 1) as f32 + 10.0;
+            let text = if !b.closed { format!("{} · {}/{}", b.title(), b.finished(), b.n()) } else if b.failed() == 0 { b.sent() } else { b.partial() };
+            let line = d.fonts.fit(&text, 15.0, Weight::Medium, c.0 - 16.0 - x);
+            d.cv.text(d.fonts, &line, x, cy + 5.2, 15.0, Weight::Medium, d.pal.fg, a);
+            d.cv.ring(c.0, c.1, 8.5, color(d.pal.fg, 0.16 * a), 2.4, None);
+            let pop = mo.done_pop().clamp(0.0, 1.12);
+            if b.closed && b.failed() == 0 && pop > 0.01 {
+                // Over: a tick bounces in the ring.
+                d.cv.circle(c.0, c.1, 9.0 * pop, color(d.pal.accent, a), None);
+                icon(d.cv, Icon::Check, c.0, c.1, 12.0 * pop, color(d.pal.on_accent, a), None);
+            } else if let Some(p) = airdrop::arc(c, 8.5, -std::f32::consts::FRAC_PI_2, b.fraction().clamp(0.0, 1.0).max(0.04) * std::f32::consts::TAU) {
+                d.cv.stroke_path(&p, color(if b.closed { DANGER } else { d.pal.accent }, a), 2.4, None);
             }
         }
         Live::Call => {
@@ -3506,8 +3726,79 @@ fn draw_offer(d: &mut Draw, m: &Model, body: R) {
     d.pill(R::new(body.x + PAD + half + 10.0, y, half, 34.0), t("Aceptar", "Accept"), Act::Accept(o.id.clone()), accent, on);
 }
 
-fn draw_transfer(d: &mut Draw, m: &Model, body: R, id: &str, clock: f64) {
+/// One card for a group of files: the device that receives them filling up with the progress of all, and a tile per
+/// file; one result at the end (the wave through the tiles, a tick on the device).
+fn draw_batch(d: &mut Draw, b: &Batch, body: R, id: &str, mo: &Mosaic, clock: f32) {
+    let (bad, over) = (b.failed(), b.closed);
+    let look = mosaic::Look { fg: d.pal.fg, bg: d.pal.bg, chip: d.pal.chip, accent: d.pal.accent, on: d.pal.on_accent };
+    // The device that receives is the one that fills: the phone for a send, this computer for a receive.
+    let (dev, c) = (if b.incoming { airdrop::Device::Computer } else { airdrop::Device::Phone }, (body.x + 60.0, body.y + 86.0));
+    let k = mo.device_scale();
+    let tf = tiny_skia::Transform::from_translate(c.0, c.1).pre_scale(k, k);
+    let level = if over { 1.0 } else { mo.total() };
+    airdrop::draw_device(d.cv, dev, tf, level, if over || mo.reduced() { 0.0 } else { 2.4 }, clock, d.pal.fg, d.pal.accent, 0.3);
+    let pop = mo.done_pop();
+    if over && pop > 0.01 {
+        // Over: a tick on the full screen, or a cross on its corner when some files did not make it.
+        let dy = if b.incoming { -6.0 } else { 0.0 };
+        if bad == 0 {
+            let s = 30.0 * pop.min(1.15);
+            let p = |x: f32, y: f32| (c.0 + x * s * k, c.1 + (dy + y * s) * k);
+            airdrop::stroke_lines(d.cv, &[&[p(-0.32, 0.02), p(-0.08, 0.26), p(0.34, -0.24)]], color(d.pal.on_accent, pop.min(1.0)), 0.14 * s * k);
+        } else {
+            let (bx, by) = if b.incoming { (30.0, 13.0) } else { (20.0, 36.0) };
+            let ((x, y), r) = ((c.0 + bx * k, c.1 + by * k), 10.0 * pop.min(1.15));
+            d.cv.circle(x, y, r + 2.0, color([0, 0, 0], 1.0), None);
+            d.cv.circle(x, y, r, color(DANGER, 1.0), None);
+            icon(d.cv, Icon::Close, x, y, 12.0 * pop.min(1.15), color([255, 255, 255], pop.min(1.0)), None);
+        }
+    }
+    let (x0, right) = (body.x + 112.0, body.right() - PAD);
+    let folder = over && b.incoming && b.ok() > 0;
+    let tw = right - x0 - if folder { 78.0 } else { 30.0 } - 10.0;
+    // The title changes with a short cross-fade when the group ends.
+    let e = if over { smooth(mo.over_age().unwrap_or(1.0) / 0.2) } else { 0.0 };
+    if e < 1.0 {
+        d.text_in(&b.title(), x0, body.y + 32.0, tw, 14.5, Weight::Bold, 1.0 - e);
+    }
+    if e > 0.0 {
+        d.text_in(&if bad == 0 { b.sent() } else { b.partial() }, x0, body.y + 32.0, tw, 14.5, Weight::Bold, e);
+    }
+    let line = if !over {
+        let k = format!("{} {} {}", b.finished(), t("de", "of"), b.n());
+        if b.rate() > 0 { format!("{k} · {}/s", fmt_size(b.rate())) } else { k }
+    } else if bad > 1 {
+        format!("{bad} {}", t("no se completaron", "did not finish"))
+    } else if bad == 1 {
+        t("1 no se completó", "1 did not finish").to_string()
+    } else {
+        fmt_size(b.bytes().1)
+    };
+    d.text_in(&line, x0, body.y + 50.0, tw, 12.5, Weight::Regular, 0.62);
+    if b.running() > 0 {
+        d.round((right - 15.0, body.y + 28.0), 30.0, Icon::Close, Act::Cancel(id.to_string()), None, d.pal.fg);
+    } else if folder {
+        let (chip, fg) = (d.pal.chip, d.pal.fg);
+        d.pill(R::new(right - 78.0, body.y + 14.0, 78.0, 28.0), t("Carpeta", "Folder"), Act::ShowFile(id.to_string()), chip, fg);
+    }
+    // Room above for a tile's hop at the end.
+    mo.draw(d.cv, d.fonts, b, (x0, body.y + 67.0), c, &look);
+}
+
+fn draw_transfer(d: &mut Draw, m: &Model, body: R, id: &str, clock: f64, mo: &Mosaic) {
+    if let Some(b) = m.batches.find(id).filter(|b| b.n() > 1) {
+        return draw_batch(d, b, body, id, mo, clock as f32);
+    }
     let Some(x) = m.xfers.iter().find(|x| x.id == id) else { return };
+    // A received file that ended while another may still join: full bar, no end yet (see `Model::held`).
+    let held = m.held(id);
+    let shown;
+    let x = if held {
+        shown = super::model::Xfer { state: XState::Running, path: None, done: x.total, rate: 0, ..x.clone() };
+        &shown
+    } else {
+        x
+    };
     // A saved file: its preview (or a placeholder with its type) and what to do with it.
     if x.saved().is_some() {
         let pic = R::new(body.x + PAD, body.y + 18.0, 120.0, 120.0);
@@ -3589,7 +3880,7 @@ fn draw_transfer(d: &mut Draw, m: &Model, body: R, id: &str, clock: f64) {
     } else {
         d.bar(bar, x.fraction(), accent);
     }
-    if x.state == XState::Running && !x.local() {
+    if x.state == XState::Running && !x.local() && !held {
         d.round((body.right() - PAD - 15.0, body.cy()), 30.0, Icon::Close, Act::Cancel(x.id.clone()), None, d.pal.fg);
     }
 }
@@ -3780,6 +4071,7 @@ mod tests {
             "notifs" => View::Page(Page::Notifs),
             "lyrics" => View::Page(Page::Player),
             "drop" => View::Drop,
+            "batch" => View::Transfer("f0".into()),
             _ => View::Page(Page::Player),
         };
         if scene == "notifs" {
@@ -3796,6 +4088,13 @@ mod tests {
         if scene == "drop" {
             with_phone(&mut i);
             i.drag(Drag::Enter);
+        }
+        if scene == "batch" {
+            with_phone(&mut i);
+            for f in 0..10 {
+                let n = i.model.feed(&Event::TransferStarted { id: format!("f{f}"), peer_id: "p".into(), peer_name: "Pixel 9a".into(), name: format!("IMG_{f}.jpg"), size: 110_000, incoming: false });
+                i.notices(n);
+            }
         }
         println!("scene={scene}");
         let mut cv = i.new_canvas(k);
@@ -3824,6 +4123,17 @@ mod tests {
                 }
                 if frame == 140 {
                     let n = i.model.feed(&Event::TransferFinished { id: "qa".into(), ok: true, code: String::new(), message: String::new(), path: String::new() });
+                    i.notices(n);
+                }
+            }
+            if scene == "batch" && (35..140).contains(&frame) {
+                for f in 0..10u64 {
+                    i.model.feed(&Event::TransferProgress { id: format!("f{f}"), done: ((frame - 35) as u64 * (900 + 40 * f)).min(110_000), total: 110_000, bytes_per_sec: 60 });
+                }
+            }
+            if scene == "batch" && frame == 150 {
+                for f in 0..10 {
+                    let n = i.model.feed(&Event::TransferFinished { id: format!("f{f}"), ok: true, code: String::new(), message: String::new(), path: String::new() });
                     i.notices(n);
                 }
             }
@@ -3876,6 +4186,53 @@ mod tests {
             let start = Instant::now();
             for _ in 0..60 { i.render(&mut cv); }
             println!("player scale={k}: {:.3} ms/frame", start.elapsed().as_secs_f64() * 1000.0 / 60.0);
+        }
+        // The card of a group of ten files (with previews, mid-progress, ripple on) against the airdrop card; then the
+        // frames of its entrance and of the wave at the end (the costliest ones).
+        let mut g = live_island();
+        for f in 0..10 {
+            xfer_start(&mut g, &format!("f{f}"), 1_000_000, false);
+            g.model.feed(&Event::TransferProgress { id: format!("f{f}"), done: 100_000 * (f as u64 + 1) / 2, total: 1_000_000, bytes_per_sec: 1 });
+        }
+        run(&mut g, 0.4);
+        for f in 0..10 {
+            g.ui.mosaic.put_thumb(&format!("f{f}"), Image::from_rgba(96, 96, [60, 120, 200, 255].repeat(96 * 96)));
+        }
+        let mut a = live_island();
+        a.drag(Drag::Enter);
+        run(&mut a, 1.0);
+        for k in [1.0, 1.5, 2.0] {
+            let mut cv = g.new_canvas(k);
+            let mut bench = |name: &str, i: &mut Island, frames: usize, step: f32| {
+                i.render(&mut cv);
+                let mut worst = 0.0f64;
+                let start = Instant::now();
+                for _ in 0..frames {
+                    i.update(step);
+                    let t = Instant::now();
+                    i.render(&mut cv);
+                    worst = worst.max(t.elapsed().as_secs_f64() * 1000.0);
+                }
+                println!("{name} scale={k}: {:.3} ms/frame (worst {:.3})", start.elapsed().as_secs_f64() * 1000.0 / frames as f64, worst);
+            };
+            bench("airdrop card", &mut a, 60, 1.0 / 60.0);
+            bench("group card, steady", &mut g, 60, 1.0 / 60.0);
+            let mut e = live_island();
+            for f in 0..10 {
+                xfer_start(&mut e, &format!("f{f}"), 1_000_000, false);
+            }
+            bench("group card, tiles flying in", &mut e, 40, 1.0 / 60.0);
+            for f in 0..10 {
+                xfer_end(&mut g, &format!("f{f}"), true, "");
+            }
+            run(&mut g, 0.45);
+            bench("group card, wave", &mut g, 30, 1.0 / 60.0);
+            g = live_island();
+            for f in 0..10 {
+                xfer_start(&mut g, &format!("f{f}"), 1_000_000, false);
+                g.model.feed(&Event::TransferProgress { id: format!("f{f}"), done: 100_000 * (f as u64 + 1) / 2, total: 1_000_000, bytes_per_sec: 1 });
+            }
+            run(&mut g, 0.4);
         }
     }
 
@@ -4163,6 +4520,134 @@ mod tests {
             i.render(&mut cv);
             save_crop(&cv, &dir.join(format!("{name}.png")), 470.0, 170.0);
         }
+        // Groups of files: entry, progress, the end's wave, "+N", a receive, the closed island and the airdrop's turn.
+        let pics: Vec<Image> = [[250, 220, 90], [60, 140, 230], [90, 200, 140], [230, 90, 110]]
+            .iter()
+            .map(|c| {
+                let mut px = Vec::new();
+                for y in 0..64u32 {
+                    for x in 0..96u32 {
+                        let d = ((x as f32 - 48.0).powi(2) + (y as f32 - 32.0).powi(2)).sqrt();
+                        px.extend(if d < 14.0 { [255, 255, 255, 255] } else { [(c[0] * (x + 40) / 136) as u8, (c[1] * (y + 60) / 124) as u8, c[2] as u8, 255] });
+                    }
+                }
+                Image::from_rgba(96, 64, px).unwrap()
+            })
+            .collect();
+        let shot = |i: &mut Island, name: &str| {
+            let mut cv = i.new_canvas(2.0);
+            i.render(&mut cv);
+            save_crop(&cv, &dir.join(format!("{name}.png")), 450.0, 190.0);
+        };
+        let names = ["IMG_2041.jpg", "Informe final.pdf", "clip.mp4", "cancion.mp3", "notas.txt", "IMG_2043.jpg", "datos.zip", "IMG_2044.jpg"];
+        let start = |i: &mut Island, n: usize, incoming: bool, size: u64| {
+            for f in 0..n {
+                let n = i.model.feed(&Event::TransferStarted { id: format!("g{f}"), peer_id: "p".into(), peer_name: "Pixel 9a".into(), name: names[f % names.len()].into(), size, incoming });
+                i.notices(n);
+            }
+        };
+        let end = |i: &mut Island, ids: std::ops::Range<usize>, bad: Option<usize>, incoming: bool| {
+            for f in ids {
+                let n = i.model.feed(&Event::TransferFinished { id: format!("g{f}"), ok: Some(f) != bad, code: String::new(), message: if Some(f) == bad { "failed".into() } else { String::new() }, path: if incoming { format!("C:/Descargas/{}", names[f % names.len()]) } else { String::new() } });
+                i.notices(n);
+            }
+        };
+        // Answers the island's requests for previews: a picture for the listed files, none for the rest.
+        let thumbs = |i: &mut Island, ids: &[usize]| {
+            for _ in 0..30 {
+                i.update(1.0 / 120.0);
+                for c in i.take_cmds() {
+                    if let Cmd::BatchThumb { id, .. } = c {
+                        let k = id.trim_start_matches('g').parse::<usize>().unwrap_or(0);
+                        i.set_batch_thumb(&id, ids.iter().position(|f| *f == k).map(|p| pics[p % pics.len()].clone()));
+                    }
+                }
+            }
+        };
+        let tick = |i: &mut Island, secs: f32| {
+            let mut t = 0.0;
+            while t < secs {
+                i.update(1.0 / 120.0);
+                t += 1.0 / 120.0;
+            }
+        };
+        // A send of six files: the tiles flying in, then the progress, the wave and the end.
+        let mut i = live_island();
+        start(&mut i, 6, false, 3_000_000);
+        thumbs(&mut i, &[0, 2, 5]);
+        tick(&mut i, 0.50);
+        shot(&mut i, "batch_enter0");
+        tick(&mut i, 0.12);
+        shot(&mut i, "batch_enter1");
+        tick(&mut i, 0.9);
+        for (f, done) in [(0, 3_000_000), (1, 2_100_000), (2, 1_300_000), (3, 600_000), (4, 150_000)] {
+            i.model.feed(&Event::TransferProgress { id: format!("g{f}"), done, total: 3_000_000, bytes_per_sec: 2_400_000 });
+        }
+        end(&mut i, 0..1, None, false);
+        tick(&mut i, 0.9);
+        shot(&mut i, "batch_progress");
+        end(&mut i, 1..6, Some(3), false);
+        tick(&mut i, 0.9);
+        shot(&mut i, "batch_failed");
+        let mut i = live_island();
+        start(&mut i, 6, false, 3_000_000);
+        thumbs(&mut i, &[0, 2, 5]);
+        tick(&mut i, 1.5);
+        end(&mut i, 0..6, None, false);
+        tick(&mut i, 0.62);
+        shot(&mut i, "batch_wave0");
+        tick(&mut i, 0.12);
+        shot(&mut i, "batch_wave1");
+        tick(&mut i, 1.4);
+        shot(&mut i, "batch_end");
+        // More files than tiles.
+        let mut i = live_island();
+        start(&mut i, 25, false, 1_000_000);
+        thumbs(&mut i, &[0, 2, 5]);
+        tick(&mut i, 1.8);
+        for f in 0..25 {
+            i.model.feed(&Event::TransferProgress { id: format!("g{f}"), done: 300_000 + 20_000 * f as u64, total: 1_000_000, bytes_per_sec: 900_000 });
+        }
+        tick(&mut i, 0.8);
+        shot(&mut i, "batch_plus");
+        // A receive: this computer fills, and the folder is offered at the end.
+        let mut i = live_island();
+        start(&mut i, 4, true, 3_000_000);
+        end(&mut i, 0..1, None, true);
+        thumbs(&mut i, &[0]);
+        for (f, done) in [(1, 1_800_000), (2, 700_000)] {
+            i.model.feed(&Event::TransferProgress { id: format!("g{f}"), done, total: 3_000_000, bytes_per_sec: 2_400_000 });
+        }
+        tick(&mut i, 1.6);
+        shot(&mut i, "batch_recv");
+        end(&mut i, 1..4, None, true);
+        tick(&mut i, 2.2);
+        shot(&mut i, "batch_recv_end");
+        // The closed island: the stack as it grows, and the tick.
+        let mut i = live_island();
+        start(&mut i, 5, false, 3_000_000);
+        thumbs(&mut i, &[0, 1]);
+        tick(&mut i, 0.5);
+        i.close();
+        tick(&mut i, 0.9);
+        i.model.feed(&Event::TransferProgress { id: "g0".into(), done: 1_700_000, total: 3_000_000, bytes_per_sec: 1 });
+        tick(&mut i, 0.3);
+        shot(&mut i, "batch_pill");
+        end(&mut i, 0..5, None, false);
+        tick(&mut i, 0.95);
+        shot(&mut i, "batch_pill_end");
+        // Three files dropped: the airdrop card turning into the mosaic.
+        let mut i = live_island();
+        i.drag(Drag::Enter);
+        tick(&mut i, 0.5);
+        i.dropped(vec![PathBuf::from("IMG_2041.jpg"), PathBuf::from("Informe final.pdf"), PathBuf::from("clip.mp4")]);
+        start(&mut i, 3, false, 3_000_000);
+        tick(&mut i, 0.44);
+        i.model.feed(&Event::TransferProgress { id: "g0".into(), done: 1_000_000, total: 3_000_000, bytes_per_sec: 1 });
+        tick(&mut i, 0.09);
+        shot(&mut i, "batch_fade0");
+        tick(&mut i, 0.08);
+        shot(&mut i, "batch_fade1");
     }
 
     /// The send animation for looking at: `cargo test -- --ignored drop_frames`.
@@ -4373,6 +4858,27 @@ mod tests {
         run(&mut i, 0.1);
         assert_eq!(i.live(), Some(Live::Media));
         assert!(!i.is_open());
+    }
+
+    /// The bar is still thin when the hint starts to show.
+    #[test]
+    fn the_drag_hint_never_sticks_out_of_the_bar() {
+        let mut i = Island::new(IslandConfig::default());
+        with_phone(&mut i);
+        run(&mut i, 2.0);
+        let k = 2.0;
+        let mut cv = Canvas::new(CANVAS_W, CANVAS_H, k);
+        for near in [1.0, 0.45, 0.3, 1.0, 0.0] {
+            i.set_carry(near);
+            for _ in 0..30 {
+                i.update(1.0 / 60.0);
+                assert!(!i.is_open());
+                i.render(&mut cv);
+                let y0 = ((i.pill().bottom() + 1.5) * k).ceil() as usize;
+                let row = cv.width_px() as usize * 4;
+                assert!(cv.pm.data()[y0 * row..].chunks(4).all(|p| p[3] == 0), "near {near}: drawn below a bar {} px tall", i.h.value);
+            }
+        }
     }
 
     /// The closed window is cut to `rest_box`: nothing may ever be drawn outside it, in any closed state and on any
@@ -4591,6 +5097,7 @@ mod tests {
         i.notices(started);
         let done = i.model.feed(&Event::TransferFinished { id: "x".into(), ok: true, code: String::new(), message: String::new(), path: "C:/Descargas/PXL_1.jpg".into() });
         i.notices(done);
+        run(&mut i, 1.0);
         assert!(i.take_cmds().contains(&Cmd::Thumb { id: "x".into(), path: "C:/Descargas/PXL_1.jpg".into() }));
         i.set_thumb("x", Some(Image { w: 4, h: 3, data: vec![255; 48] }));
         let (w, h) = i.size_of(&View::Transfer("x".into()));
@@ -4611,6 +5118,7 @@ mod tests {
         i.notices(started);
         let done = i.model.feed(&Event::TransferFinished { id: "d".into(), ok: true, code: String::new(), message: String::new(), path: "C:/Descargas/informe.pdf".into() });
         i.notices(done);
+        run(&mut i, 1.0);
         assert!(i.take_cmds().contains(&Cmd::Thumb { id: "d".into(), path: "C:/Descargas/informe.pdf".into() }), "every file asks for a preview");
         assert_eq!(i.size_of(&View::Transfer("d".into())), (440.0, 156.0), "the same card with or without a preview");
         run(&mut i, 0.6);
@@ -5184,5 +5692,657 @@ mod tests {
             }
         }
     }
-}
 
+    // ---------------------------------------------------------------------------------------- groups of transfers
+
+    fn xfer_start(i: &mut Island, id: &str, size: u64, incoming: bool) {
+        let n = i.model.feed(&Event::TransferStarted { id: id.into(), peer_id: "p".into(), peer_name: "Pixel 9a".into(), name: format!("{id}.bin"), size, incoming });
+        i.notices(n);
+    }
+
+    fn xfer_end(i: &mut Island, id: &str, ok: bool, path: &str) {
+        let n = i.model.feed(&Event::TransferFinished { id: id.into(), ok, code: String::new(), message: if ok { String::new() } else { "failed".into() }, path: path.into() });
+        i.notices(n);
+    }
+
+    #[test]
+    fn a_group_card_does_not_say_finished_until_the_last_file_is() {
+        let mut i = island();
+        with_phone(&mut i);
+        for id in ["a", "b", "c"] {
+            xfer_start(&mut i, id, 100, false);
+        }
+        run(&mut i, 0.6);
+        assert_eq!(i.want, View::Transfer("a".into()), "one card for the three files");
+        assert_eq!(i.size_of(&View::Transfer("a".into())), airdrop::SIZE, "the airdrop card's size: one turns into the other without a resize");
+        i.model.feed(&Event::TransferProgress { id: "b".into(), done: 50, total: 100, bytes_per_sec: 10 });
+        xfer_end(&mut i, "a", true, "");
+        // Well past the 2.4 s a finished card stays: the card of a group with files still moving does not leave.
+        run(&mut i, 4.0);
+        assert!(i.is_open() && i.want == View::Transfer("a".into()), "one of three done: no end");
+        let b = i.model.batches.find("a").unwrap();
+        assert_eq!((b.n(), b.finished(), b.closed), (3, 1, false));
+        assert!((b.fraction() - 0.5).abs() < 1e-6, "150 of 300 bytes");
+        let mut cv = i.new_canvas(1.0);
+        i.render(&mut cv);
+        xfer_end(&mut i, "b", true, "");
+        xfer_end(&mut i, "c", true, "");
+        run(&mut i, 0.2);
+        assert!(!i.model.batches.find("a").unwrap().closed, "inside the gap another file could still join");
+        run(&mut i, 0.5);
+        assert!(i.model.batches.find("a").unwrap().closed);
+        assert!(i.is_open(), "the end card is up");
+        run(&mut i, 3.0);
+        assert!(!i.is_open(), "and goes after its time");
+    }
+
+    #[test]
+    fn a_group_that_ends_with_the_island_closed_opens_once_on_its_mosaic() {
+        let mut i = island();
+        with_phone(&mut i);
+        xfer_start(&mut i, "a", 10, true);
+        xfer_start(&mut i, "b", 10, true);
+        run(&mut i, 0.6);
+        i.close();
+        run(&mut i, 1.0);
+        assert!(!i.is_open());
+        xfer_end(&mut i, "a", true, "x/a.bin");
+        xfer_end(&mut i, "b", true, "x/b.bin");
+        assert!(i.take_cmds().iter().all(|c| !matches!(c, Cmd::Thumb { .. })), "no preview for a group's files");
+        run(&mut i, 2.0);
+        assert_eq!(i.want, View::Transfer("a".into()));
+        assert!(i.is_open() && i.ui.mosaic.done_pop() > 0.5, "the tick, after the tiles arrived");
+        // Once: after it leaves nothing opens again.
+        run(&mut i, 9.0);
+        assert!(!i.is_open());
+        run(&mut i, 3.0);
+        assert!(!i.is_open());
+    }
+
+    #[test]
+    fn a_group_with_a_failure_says_how_many_completed() {
+        let mut i = island();
+        with_phone(&mut i);
+        for id in ["a", "b", "c"] {
+            xfer_start(&mut i, id, 10, false);
+        }
+        run(&mut i, 0.6);
+        i.close();
+        run(&mut i, 1.0);
+        xfer_end(&mut i, "a", true, "");
+        xfer_end(&mut i, "b", false, "");
+        xfer_end(&mut i, "c", true, "");
+        run(&mut i, 1.5);
+        assert_eq!(i.want, View::Transfer("a".into()), "on the card, with its tiles");
+        let b = i.model.batches.find("a").unwrap();
+        assert!(b.closed && b.failed() == 1 && b.partial().starts_with('2'));
+    }
+
+    #[test]
+    fn the_closed_island_shows_the_groups_progress_while_it_lasts() {
+        let mut i = island();
+        with_phone(&mut i);
+        xfer_start(&mut i, "a", 100, false);
+        run(&mut i, 0.6);
+        i.close();
+        run(&mut i, 1.0);
+        assert_ne!(i.live(), Some(Live::Xfer), "one file keeps looking as it did: no pill");
+        xfer_start(&mut i, "b", 100, false);
+        run(&mut i, 1.0);
+        assert_eq!(i.live(), Some(Live::Xfer));
+        assert!(i.rest_size().0 >= LIVE.0);
+        i.model.feed(&Event::TransferProgress { id: "a".into(), done: 100, total: 100, bytes_per_sec: 1 });
+        i.model.feed(&Event::TransferProgress { id: "b".into(), done: 50, total: 100, bytes_per_sec: 1 });
+        i.dirty = true;
+        let mut cv = i.new_canvas(1.0);
+        i.render(&mut cv);
+        assert!(cv.pm.data().iter().any(|v| *v != 0), "the pill is drawn");
+        assert!((i.model.batches.active().unwrap().fraction() - 0.75).abs() < 1e-6);
+        // A call has the pill first.
+        i.model.feed(&Event::Message { peer_id: "p".into(), kind: "pb.x.call".into(), body: json!({"active":true,"ringing":false,"name":"Ana"}) });
+        assert_eq!(i.live(), Some(Live::Call));
+        i.model.feed(&Event::Message { peer_id: "p".into(), kind: "pb.x.call".into(), body: json!({"active":false}) });
+        xfer_end(&mut i, "a", true, "");
+        xfer_end(&mut i, "b", true, "");
+        run(&mut i, 1.0);
+        assert_eq!(i.live(), Some(Live::Xfer), "the ring keeps its tick for a moment");
+        run(&mut i, 3.0);
+        assert_ne!(i.live(), Some(Live::Xfer));
+    }
+
+    #[test]
+    fn cancelling_a_group_cancels_every_file_still_moving() {
+        let mut i = island();
+        with_phone(&mut i);
+        for id in ["a", "b", "c"] {
+            xfer_start(&mut i, id, 10, false);
+        }
+        xfer_end(&mut i, "b", true, "");
+        i.act(Act::Cancel("a".into()));
+        let cancelled: Vec<String> = i.take_cmds().into_iter().filter_map(|c| if let Cmd::Cancel(id) = c { Some(id) } else { None }).collect();
+        assert_eq!(cancelled, vec!["a".to_string(), "c".to_string()]);
+        // A lone file: exactly its own.
+        xfer_start(&mut i, "x", 10, true);
+        i.act(Act::Cancel("x".into()));
+        assert!(matches!(i.take_cmds().as_slice(), [Cmd::Cancel(id)] if id == "x"));
+    }
+
+    #[test]
+    fn a_lone_received_file_keeps_its_preview_card_and_a_group_of_them_has_none() {
+        let mut i = island();
+        with_phone(&mut i);
+        xfer_start(&mut i, "in", 10, true);
+        run(&mut i, 0.6);
+        xfer_end(&mut i, "in", true, "x/photo.png");
+        // Another file could still join: no end yet, the card stays at full bar without a result or buttons.
+        run(&mut i, 0.5);
+        assert!(i.model.held("in") && i.want == View::Transfer("in".into()));
+        assert!(i.take_cmds().iter().all(|c| !matches!(c, Cmd::Thumb { .. })));
+        assert_eq!(i.size_of(&View::Transfer("in".into())), (384.0, 92.0));
+        let mut cv = i.new_canvas(1.0);
+        i.render(&mut cv);
+        assert!(i.hits.iter().all(|h| !matches!(h.act, Act::OpenFile(_) | Act::ShowFile(_) | Act::Discard(_) | Act::Cancel(_))));
+        run(&mut i, 0.5);
+        assert!(i.take_cmds().iter().any(|c| matches!(c, Cmd::Thumb { id, .. } if id == "in")));
+        assert_eq!(i.size_of(&View::Transfer("in".into())), (440.0, 156.0));
+        i.render(&mut cv);
+        assert!(i.hits.iter().any(|h| matches!(h.act, Act::OpenFile(_))) && i.hits.iter().any(|h| matches!(h.act, Act::ShowFile(_))) && i.hits.iter().any(|h| matches!(h.act, Act::Discard(_))));
+        assert_eq!(i.xfer_life("in"), i.cfg.event_secs as f32, "it waits for a choice");
+        // Later, two files at once: one progress card, no Open/Folder/Discard.
+        let mut g = island();
+        with_phone(&mut g);
+        xfer_start(&mut g, "p1", 10, true);
+        xfer_start(&mut g, "p2", 10, true);
+        xfer_end(&mut g, "p1", true, "x/p1.png");
+        assert!(g.take_cmds().iter().all(|c| !matches!(c, Cmd::Thumb { .. })));
+        assert_eq!(g.size_of(&View::Transfer("p1".into())), airdrop::SIZE);
+    }
+
+    #[test]
+    fn a_small_received_file_never_says_received_when_a_second_one_follows() {
+        let mut i = island();
+        with_phone(&mut i);
+        xfer_start(&mut i, "p1", 10, true);
+        run(&mut i, 0.5);
+        xfer_end(&mut i, "p1", true, "x/p1.png");
+        run(&mut i, 0.3);
+        xfer_start(&mut i, "p2", 10, true);
+        for _ in 0..30 {
+            run(&mut i, 0.1);
+            assert!(i.take_cmds().iter().all(|c| !matches!(c, Cmd::Thumb { .. })));
+            assert_eq!(i.size_of(&View::Transfer("p1".into())), airdrop::SIZE, "a group card, never the received one");
+        }
+        assert_eq!(i.model.batches.find("p1").unwrap().n(), 2);
+        xfer_end(&mut i, "p2", true, "x/p2.png");
+        run(&mut i, 0.5);
+        assert!(!i.model.batches.find("p1").unwrap().closed);
+        run(&mut i, 0.5);
+        assert!(i.model.batches.find("p1").unwrap().closed);
+    }
+
+    #[test]
+    fn downloads_of_this_computer_never_join_a_group() {
+        let mut i = island();
+        with_phone(&mut i);
+        xfer_start(&mut i, "a", 10, true);
+        for n in 0..3 {
+            let id = format!("{}/dl/{n}.part", super::super::pc::PC_ID);
+            let e = Event::TransferStarted { id, peer_id: String::new(), peer_name: String::new(), name: "d".into(), size: 0, incoming: true };
+            let n = i.model.feed(&e);
+            i.notices(n);
+        }
+        assert_eq!(i.model.batches.find("a").unwrap().n(), 1);
+        assert!(i.model.batches.active().is_none());
+    }
+
+    #[test]
+    fn dropped_files_end_on_their_own_card_and_the_group_adds_no_second_one() {
+        let mut i = island();
+        with_phone(&mut i);
+        i.drag(Drag::Enter);
+        i.dropped(vec![PathBuf::from("a.bin"), PathBuf::from("b.bin")]);
+        for id in ["a", "b"] {
+            xfer_start(&mut i, id, 10, false);
+        }
+        run(&mut i, 0.6);
+        for id in ["a", "b"] {
+            xfer_end(&mut i, id, true, "");
+        }
+        let mut t = 0.0;
+        while t < 6.0 {
+            run(&mut i, 0.1);
+            t += 0.1;
+            assert_ne!(i.want, View::Note, "no second card or note for the same files");
+            assert!(!matches!(i.want, View::Transfer(_)));
+        }
+        assert!(!i.is_open());
+    }
+
+    // ---------------------------------------------------------------------------------------- notifications
+
+    fn post(i: &mut Island, key: &str, text: &str) {
+        let n = i.model.feed(&Event::Message { peer_id: "p".into(), kind: "pb.x.notif.posted".into(), body: json!({"key":key,"app":"Chat","title":"Ana","text":text,"replyable":true,"messages":[{"text":text,"out":false}]}) });
+        i.notices(n);
+    }
+
+    fn say(i: &mut Island, kind: &str, body: Value) {
+        let n = i.model.feed(&Event::Message { peer_id: "p".into(), kind: kind.into(), body });
+        i.notices(n);
+    }
+
+    #[test]
+    fn the_note_of_a_notification_that_goes_away_closes() {
+        for how in ["removed", "reply-island", "reply-app", "disconnect", "snapshot"] {
+            let mut i = island();
+            with_phone(&mut i);
+            post(&mut i, "k", "hola");
+            run(&mut i, 0.5);
+            assert_eq!(i.want, View::Note, "{how}");
+            assert_eq!(i.note_key.as_deref(), Some("k"));
+            match how {
+                "removed" => say(&mut i, "pb.x.notif.removed", json!({"key":"k"})),
+                "reply-island" => say(&mut i, "pb.x.notif.reply.result", json!({"key":"k","ok":true,"request":"island-1"})),
+                "reply-app" => say(&mut i, "pb.x.notif.reply.result", json!({"key":"k","ok":true,"request":"123:4"})),
+                "snapshot" => say(&mut i, "pb.x.notif.snapshot", json!({"items":[]})),
+                _ => {
+                    let peer = PeerView { id: "p".into(), name: "Pixel 9a".into(), addr: String::new(), state: PeerState::Disconnected, trusted: true, detail: String::new() };
+                    let n = i.model.feed(&Event::PeerChanged { peer });
+                    i.notices(n);
+                }
+            }
+            run(&mut i, 1.0);
+            assert!(!i.is_open(), "{how}: the note went");
+            assert!(i.model.notifs.is_empty(), "{how}");
+            assert_eq!(i.model.unread(Instant::now() - std::time::Duration::from_secs(10)), 0, "{how}");
+        }
+    }
+
+    #[test]
+    fn answering_from_the_island_removes_the_notification_and_a_failure_still_flashes() {
+        let mut i = island();
+        with_phone(&mut i);
+        post(&mut i, "k", "hola");
+        post(&mut i, "j", "otra");
+        i.open(View::Page(Page::Notifs), Reason::Key);
+        run(&mut i, 0.5);
+        i.act(Act::NotifReply("k".into()));
+        i.ui.reply_text = "ok".into();
+        i.act(Act::SendReply("k".into()));
+        assert!(i.ui.replying.is_none() && i.ui.replied.contains_key("k"));
+        say(&mut i, "pb.x.notif.reply.result", json!({"key":"k","ok":true,"request":"island-9"}));
+        assert!(i.model.notifs.iter().all(|n| n.key != "k") && i.ui.replied.is_empty());
+        assert_eq!(i.model.notifs.len(), 1);
+        run(&mut i, 0.5);
+        assert_eq!(i.shown, View::Page(Page::Notifs), "the open page stays, without the row");
+        // A failed answer typed on the island says so; the notification stays.
+        say(&mut i, "pb.x.notif.reply.result", json!({"key":"j","ok":false,"request":"island-10"}));
+        run(&mut i, 0.5);
+        assert_eq!(i.want, View::Note);
+        assert_eq!(i.model.notifs.len(), 1);
+    }
+
+    #[test]
+    fn an_answer_sent_from_the_app_changes_nothing_but_the_list() {
+        let mut i = island();
+        with_phone(&mut i);
+        post(&mut i, "k", "hola");
+        i.close();
+        run(&mut i, 1.0);
+        assert!(!i.is_open());
+        say(&mut i, "pb.x.notif.reply.result", json!({"key":"k","ok":true,"request":"1:2"}));
+        say(&mut i, "pb.x.notif.reply.result", json!({"key":"zz","ok":false,"request":"1:3","error":"expired"}));
+        run(&mut i, 1.0);
+        assert!(!i.is_open() && i.model.notifs.is_empty());
+    }
+
+    // ---------------------------------------------------------------------------------------- clipboard history
+
+    #[test]
+    fn the_clipboard_history_stays_and_can_be_seen_without_a_phone() {
+        let mut i = island();
+        with_phone(&mut i);
+        say(&mut i, "pb.x.clip", json!({"text":"uno"}));
+        say(&mut i, "pb.x.clip", json!({"text":"dos"}));
+        let gone = PeerView { id: "p".into(), name: "Pixel 9a".into(), addr: String::new(), state: PeerState::Disconnected, trusted: true, detail: String::new() };
+        let n = i.model.feed(&Event::PeerChanged { peer: gone });
+        i.notices(n);
+        let n = i.model.feed(&Event::PeerGone { id: "p".into() });
+        i.notices(n);
+        assert!(i.model.target().is_none());
+        i.open(View::Page(Page::Clipboard), Reason::Key);
+        run(&mut i, 2.0);
+        assert_eq!(i.shown, View::Page(Page::Clipboard), "validate leaves the page alone");
+        assert_eq!(i.model.clips.len(), 2);
+        assert_eq!(i.size_of(&View::Page(Page::Clipboard)).1, 116.0 + 38.0 * 2.0, "the rows are there");
+        let mut cv = i.new_canvas(1.0);
+        i.render(&mut cv);
+        assert!(i.hits.iter().any(|h| matches!(h.act, Act::CopyClip(0))), "and they can be copied");
+        i.act(Act::CopyClip(1));
+        assert!(i.take_cmds().iter().any(|c| matches!(c, Cmd::CopyText(t) if t == "uno")));
+    }
+
+    // ---------------------------------------------------------------------------------------- the mosaic
+
+    fn live_island() -> Island {
+        let mut i = Island::new(IslandConfig::default());
+        with_phone(&mut i);
+        i
+    }
+
+    /// Every pixel outside the island's body (plus a margin for its rim and the drop target's faint halo) is clear.
+    fn assert_inside_body(i: &Island, cv: &Canvas, margin: (f32, f32), what: &str) {
+        let (p, k) = (i.pill(), cv.k);
+        let (w, h) = (cv.width_px() as usize, cv.height_px() as usize);
+        let (x0, x1, y1) = (((p.x - margin.0) * k).floor().max(0.0) as usize, ((p.right() + margin.0) * k).ceil() as usize, ((p.bottom() + margin.1) * k).ceil() as usize);
+        let px = cv.pm.data();
+        for y in 0..h {
+            for x in 0..w {
+                if !(x >= x0 && x < x1 && y < y1) {
+                    assert_eq!(px[(y * w + x) * 4 + 3], 0, "{what}: pixel ({x}, {y}) outside the body, scale {k}");
+                }
+            }
+        }
+    }
+
+    fn drop_pixels(cv: &Canvas) -> usize {
+        cv.pm.data().chunks_exact(4).filter(|p| p[3] != 0).count()
+    }
+
+    #[test]
+    fn the_tiles_fly_in_and_the_card_then_asks_for_no_more_frames() {
+        let mut i = live_island();
+        for n in 0..6 {
+            xfer_start(&mut i, &format!("f{n}"), 100, false);
+        }
+        let mut cv = i.new_canvas(1.5);
+        let mut busy = 0;
+        for _ in 0..60 {
+            i.update(1.0 / 60.0);
+            i.render(&mut cv);
+            busy += i.take_dirty() as usize;
+        }
+        assert!(busy > 20, "the card opens and the tiles fly: frames are asked for");
+        // Nothing moves any more (a progress that stands still, no hover): the loop may sleep.
+        run(&mut i, 2.0);
+        while i.clock.fract() < 0.3 || i.clock.fract() > 0.7 {
+            i.update(1.0 / 60.0);
+        }
+        i.take_dirty();
+        assert!(!i.update(1.0 / 60.0).animating, "a steady card needs no frames");
+        i.model.feed(&Event::TransferProgress { id: "f0".into(), done: 50, total: 100, bytes_per_sec: 5 });
+        i.mark_dirty();
+        for _ in 0..30 {
+            i.update(1.0 / 60.0);
+            i.render(&mut cv);
+        }
+        i.take_dirty();
+        for _ in 0..90 {
+            i.update(1.0 / 60.0);
+        }
+        while i.clock.fract() < 0.3 || i.clock.fract() > 0.7 {
+            i.update(1.0 / 60.0);
+        }
+        i.take_dirty();
+        assert!(!i.update(1.0 / 60.0).animating, "the fill settled");
+    }
+
+    #[test]
+    fn the_group_card_never_leaves_the_body_whatever_the_scale_or_the_count() {
+        for (k, n, incoming) in [(1.0, 3, false), (2.0, 7, true), (1.5, 100, false), (2.0, 100, true)] {
+            let mut i = live_island();
+            let mut cv = i.new_canvas(k);
+            for f in 0..n {
+                xfer_start(&mut i, &format!("f{f}"), if f % 5 == 0 { 0 } else { 1000 }, incoming);
+            }
+            for step in 0..200 {
+                if step == 50 {
+                    for f in 0..n {
+                        i.model.feed(&Event::TransferProgress { id: format!("f{f}"), done: 400, total: 1000, bytes_per_sec: 10 });
+                    }
+                }
+                if step == 110 || step == 150 {
+                    for f in (if step == 110 { 0 } else { n / 2 })..(if step == 110 { n / 2 } else { n }) {
+                        xfer_end(&mut i, &format!("f{f}"), f % 7 != 3, &format!("x/f{f}.png"));
+                    }
+                }
+                i.update(1.0 / 60.0);
+                i.render(&mut cv);
+                // Only the settled card, and a frame in five: while the island grows its shape clips the content.
+                if step % 5 == 0 && i.size_of(&i.shown.clone()) == (i.pill().w.round(), i.pill().h.round()) && i.is_open() {
+                    assert_inside_body(&i, &cv, (26.0, 3.0), &format!("{n} files step {step}"));
+                }
+            }
+            assert!(i.is_open() && matches!(i.shown, View::Transfer(_)), "{n} files");
+        }
+    }
+
+    #[test]
+    fn a_hundred_files_show_ten_tiles_the_last_one_saying_how_many_more() {
+        let mut i = live_island();
+        for f in 0..100 {
+            xfer_start(&mut i, &format!("f{f}"), 10, false);
+        }
+        run(&mut i, 2.0);
+        let b = i.model.batches.find("f0").unwrap();
+        assert_eq!(b.n(), 100);
+        assert_eq!(i.ui.mosaic.key(), "f0");
+        // The same card with 9 files has no "+N": more pixels are lit by the text in the last tile.
+        let mut cv = i.new_canvas(2.0);
+        i.render(&mut cv);
+        let many = cv.pm.data().to_vec();
+        let mut j = live_island();
+        for f in 0..10 {
+            xfer_start(&mut j, &format!("f{f}"), 10, false);
+        }
+        run(&mut j, 2.0);
+        let mut cv2 = j.new_canvas(2.0);
+        j.render(&mut cv2);
+        assert_ne!(many, cv2.pm.data(), "tile 10 is '+91' with a hundred files and a file with ten");
+        // A 100-file group still closes properly.
+        for f in 0..100 {
+            xfer_end(&mut i, &format!("f{f}"), true, "");
+        }
+        run(&mut i, 1.0);
+        assert!(i.model.batches.find("f0").unwrap().closed);
+        assert_eq!(i.model.batches.find("f0").unwrap().ok(), 100);
+    }
+
+    #[test]
+    fn empty_files_and_failures_draw_and_end_without_dividing_by_zero() {
+        let mut i = live_island();
+        for f in 0..3 {
+            xfer_start(&mut i, &format!("z{f}"), 0, false);
+        }
+        let mut cv = i.new_canvas(1.0);
+        run(&mut i, 0.8);
+        i.render(&mut cv);
+        xfer_end(&mut i, "z0", true, "");
+        xfer_end(&mut i, "z1", false, "");
+        run(&mut i, 0.5);
+        i.render(&mut cv);
+        xfer_end(&mut i, "z2", true, "");
+        run(&mut i, 1.5);
+        i.render(&mut cv);
+        let b = i.model.batches.find("z0").unwrap();
+        assert!(b.closed && (b.ok(), b.failed()) == (2, 1));
+        assert_eq!(i.xfer_life("z0"), 4.0, "a failure is given time to be read");
+    }
+
+    #[test]
+    fn reduced_motion_has_no_flights_waves_or_ripples() {
+        let mut i = island();
+        with_phone(&mut i);
+        for f in 0..5 {
+            xfer_start(&mut i, &format!("f{f}"), 100, false);
+        }
+        run(&mut i, 0.6);
+        let mut cv = i.new_canvas(1.0);
+        i.render(&mut cv);
+        let before = cv.pm.data().to_vec();
+        // Time passes with the same progress: nothing wobbles (a surface that ripples would change the pixels).
+        run(&mut i, 0.37);
+        i.render(&mut cv);
+        assert_eq!(before, cv.pm.data(), "no ripple, no flight");
+        for f in 0..5 {
+            xfer_end(&mut i, &format!("f{f}"), true, "");
+        }
+        run(&mut i, 0.2);
+        assert!(!i.ui.mosaic.update(0.0, true), "no wave to run");
+        run(&mut i, 0.6);
+        assert!(i.ui.mosaic.done_pop() >= 1.0, "the tick is there at once");
+    }
+
+    #[test]
+    fn the_closed_island_stacks_the_first_files_and_ticks_the_ring_at_the_end() {
+        let mut i = live_island();
+        for f in 0..5 {
+            xfer_start(&mut i, &format!("f{f}"), 100, false);
+        }
+        run(&mut i, 0.6);
+        i.close();
+        run(&mut i, 1.2);
+        assert_eq!(i.live(), Some(Live::Xfer));
+        let asks: Vec<_> = i.take_cmds().into_iter().filter_map(|c| if let Cmd::BatchThumb { id, path } = c { Some((id, path)) } else { None }).collect();
+        assert_eq!(asks, vec![("f0".to_string(), None)], "one preview at a time, a send asks the engine");
+        let mut cv = i.new_canvas(2.0);
+        i.render(&mut cv);
+        let plain = cv.pm.data().to_vec();
+        i.set_batch_thumb("f0", Image::from_rgba(8, 8, [220, 60, 60, 255].repeat(64)));
+        i.render(&mut cv);
+        assert_ne!(plain, cv.pm.data(), "the first tile shows its picture in the stack");
+        i.update(0.02);
+        assert!(i.take_cmds().iter().any(|c| matches!(c, Cmd::BatchThumb { id, .. } if id == "f1")), "the next one is asked once the first is answered");
+        // Never outside the closed box, from the first file to the tick.
+        for f in 0..5 {
+            xfer_end(&mut i, &format!("f{f}"), true, "");
+        }
+        for _ in 0..180 {
+            i.update(1.0 / 60.0);
+            if !i.is_open() {
+                let b = i.rest_box().expect("closed");
+                i.render(&mut cv);
+                let (w, h, k) = (cv.width_px() as usize, cv.height_px() as usize, cv.k);
+                let (x0, x1, y1) = ((b.x * k).floor() as usize, ((b.right() * k).ceil() as usize).min(w), ((b.bottom() * k).ceil() as usize).min(h));
+                for y in 0..h {
+                    for x in 0..w {
+                        if !(x >= x0 && x < x1 && y < y1) {
+                            assert_eq!(cv.pm.data()[(y * w + x) * 4 + 3], 0, "({x}, {y}) outside the box");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(i.ui.mosaic.done_pop() > 1.0 - 1e-3 || i.ui.mosaic.done_pop() > 0.9, "the ring got its tick");
+    }
+
+    #[test]
+    fn previews_are_few_one_at_a_time_and_forgotten_with_the_group() {
+        let mut i = live_island();
+        for f in 0..100 {
+            xfer_start(&mut i, &format!("f{f}"), 10, false);
+        }
+        let mut asked = Vec::new();
+        for _ in 0..200 {
+            i.update(1.0 / 60.0);
+            for c in i.take_cmds() {
+                if let Cmd::BatchThumb { id, path } = c {
+                    assert!(path.is_none());
+                    asked.push(id.clone());
+                    i.set_batch_thumb(&id, Image::from_rgba(4, 4, [9, 90, 190, 255].repeat(16)));
+                }
+            }
+        }
+        assert_eq!(asked.len(), mosaic::SLOTS, "{asked:?}");
+        assert_eq!(i.ui.mosaic.thumbs(), mosaic::SLOTS);
+        for f in 0..100 {
+            xfer_end(&mut i, &format!("f{f}"), true, "");
+        }
+        // Forgotten (ten minutes later): the pictures go with it.
+        i.clock += 700.0;
+        i.model.batches.tidy(i.clock, 600.0);
+        run(&mut i, 3.0);
+        assert_eq!(i.ui.mosaic.thumbs(), 0);
+        // A received file is asked for with its saved path, once it is saved.
+        let mut r = live_island();
+        xfer_start(&mut r, "a", 10, true);
+        xfer_start(&mut r, "b", 10, true);
+        run(&mut r, 0.3);
+        assert!(r.take_cmds().iter().all(|c| !matches!(c, Cmd::BatchThumb { .. })), "nothing saved yet");
+        xfer_end(&mut r, "a", true, "C:/Descargas/a.png");
+        run(&mut r, 0.1);
+        assert!(r.take_cmds().contains(&Cmd::BatchThumb { id: "a".into(), path: Some("C:/Descargas/a.png".into()) }));
+    }
+
+    #[test]
+    fn several_dropped_files_turn_the_airdrop_card_into_the_mosaic_and_one_file_does_not() {
+        let mut i = live_island();
+        i.drag(Drag::Enter);
+        i.dropped(vec![PathBuf::from("a.bin"), PathBuf::from("b.bin"), PathBuf::from("c.bin")]);
+        for id in ["a", "b", "c"] {
+            xfer_start(&mut i, id, 100, false);
+        }
+        let mut cv = i.new_canvas(2.0);
+        let mut fades = 0;
+        for _ in 0..45 {
+            i.update(1.0 / 60.0);
+            i.render(&mut cv);
+            if i.ui.air_xf > 0.0 && i.ui.air_xf < 1.0 {
+                fades += 1;
+                assert!(i.ui.scratch.is_some(), "the group's card is drawn apart while it fades in");
+                assert_inside_body(&i, &cv, (41.0, 19.0), "the fade");
+            }
+        }
+        assert!(fades >= 3 && fades < 30, "a short fade: {fades} frames");
+        assert_eq!(i.want, View::Drop, "it stays on the drop card: no second card");
+        assert!(i.ui.scratch.is_none(), "freed once it is over");
+        assert_eq!(i.size_of(&View::Drop), airdrop::SIZE);
+        assert!(i.hits.iter().any(|h| matches!(h.act, Act::Cancel(_))), "the group's cancel button");
+        // The end is drawn on that same card and it leaves after its time.
+        for id in ["a", "b", "c"] {
+            xfer_end(&mut i, id, true, "");
+        }
+        run(&mut i, 0.8);
+        assert!(i.model.batches.find("a").unwrap().closed && i.is_open());
+        run(&mut i, 7.0);
+        assert!(!i.is_open() && !i.ui.air.active() && i.ui.air_xf == 0.0 && !i.ui.air_many);
+        // One file: the airdrop card, untouched.
+        let mut j = live_island();
+        j.drag(Drag::Enter);
+        j.dropped(vec![PathBuf::from("a.bin")]);
+        xfer_start(&mut j, "a", 100, false);
+        run(&mut j, 1.5);
+        assert_eq!(j.ui.air_xf, 0.0);
+        assert!(!j.ui.air_many);
+    }
+
+    #[test]
+    fn a_received_group_offers_its_folder_once_it_is_over() {
+        let mut i = live_island();
+        xfer_start(&mut i, "a", 10, true);
+        xfer_start(&mut i, "b", 10, true);
+        run(&mut i, 0.5);
+        xfer_end(&mut i, "a", true, "C:/Descargas/a.png");
+        xfer_end(&mut i, "b", true, "C:/Descargas/b.png");
+        let mut cv = i.new_canvas(1.0);
+        run(&mut i, 0.5);
+        i.render(&mut cv);
+        assert!(i.hits.iter().all(|h| !matches!(h.act, Act::ShowFile(_))), "not before the group is over");
+        run(&mut i, 1.0);
+        i.render(&mut cv);
+        let folder = i.hits.iter().find(|h| matches!(h.act, Act::ShowFile(_))).map(|h| h.act.clone());
+        assert_eq!(folder, Some(Act::ShowFile("a".into())));
+        assert_eq!(i.xfer_life("a"), i.cfg.event_secs as f32, "it waits for the click");
+        i.act(Act::ShowFile("a".into()));
+        assert!(i.take_cmds().contains(&Cmd::ShowFile("C:/Descargas/a.png".into())));
+        // A send has no folder to show.
+        let mut s = live_island();
+        xfer_start(&mut s, "x", 10, false);
+        xfer_start(&mut s, "y", 10, false);
+        xfer_end(&mut s, "x", true, "");
+        xfer_end(&mut s, "y", true, "");
+        run(&mut s, 1.5);
+        s.render(&mut cv);
+        assert!(s.hits.iter().all(|h| !matches!(h.act, Act::ShowFile(_))));
+        let _ = drop_pixels(&cv);
+    }
+}

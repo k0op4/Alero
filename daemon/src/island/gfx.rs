@@ -157,7 +157,7 @@ impl Image {
     }
 
     /// Averages blocks so the longest side is at most `max`: covers can be 1000 px, the island shows 100.
-    fn shrunk(self, max: u32) -> Image {
+    pub fn shrunk(self, max: u32) -> Image {
         let f = (self.w.max(self.h) / max).max(1);
         if f == 1 {
             return self;

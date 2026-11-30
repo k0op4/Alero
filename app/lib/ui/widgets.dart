@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' hide Icon, Text;
 import 'package:flutter/material.dart' as m show Icon;
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
+import '../batch.dart';
 import '../hub.dart';
 import '../native.dart';
 import '../src/rust/api/engine.dart' as pb;
@@ -355,6 +356,77 @@ class IconTile extends StatelessWidget {
             size: size * 0.5,
             color: tonal ? s.onSecondaryContainer : s.onSurfaceVariant,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Several files travelling together, as one: how many are done and the progress of all of them.
+class BatchRow extends StatelessWidget {
+  const BatchRow(this.b, this.hub, {super.key});
+  final Batch b;
+  final Hub hub;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: b.progress),
+      duration: motion(context, const Duration(milliseconds: 450)),
+      curve: Curves.easeOutCubic,
+      builder: (context, f, _) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: Gap.s),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        tr(
+                          b.incoming
+                              ? 'Recibiendo {} archivos'
+                              : 'Enviando {} archivos',
+                          [b.total],
+                        ),
+                        style: t.titleSmall,
+                      ),
+                      Text(
+                        [
+                          tr('{} de {} listos', [b.ended.length, b.total]),
+                          tr('{} de {}', [size(b.bytesDone), size(b.bytes)]),
+                          if (b.rate > 0) '${size(b.rate)}/s',
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: t.bodySmall?.copyWith(
+                          color: context.pal.muted,
+                          fontFeatures: tabular,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(
+                  '${(f * 100).toStringAsFixed(0)} %',
+                  style: t.labelLarge?.copyWith(fontFeatures: tabular),
+                ),
+                IconButton(
+                  tooltip: tx('Cancelar todos'),
+                  icon: const Icon(FluentIcons.dismiss_24_regular),
+                  onPressed: () => hub.cancelBatch(b),
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: Gap.s),
+              child: WavyProgress(value: f, label: tx('Progreso de todos')),
+            ),
+          ],
         ),
       ),
     );

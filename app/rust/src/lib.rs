@@ -17,6 +17,7 @@ pub(crate) fn service_kind(kind: &str) -> bool {
                 | "pb.x.notif.dismiss"
                 | "pb.x.notif.reply"
                 | "pb.x.notif.action"
+                | "pb.x.chat.attach"
                 | "pb.x.call.cmd"
                 | "pb.x.call.dial"
         )
@@ -27,7 +28,7 @@ pub(crate) fn service_kind(kind: &str) -> bool {
 mod tests {
     #[test]
     fn the_service_gets_every_phone_feature() {
-        for k in ["pb.x.fs.list", "pb.x.sms.threads.request", "pb.x.sms.send", "pb.x.call.cmd", "pb.x.call.dial", "pb.x.notif.action", "pb.x.phone.find"] {
+        for k in ["pb.x.fs.list", "pb.x.sms.threads.request", "pb.x.sms.send", "pb.x.call.cmd", "pb.x.call.dial", "pb.x.notif.action", "pb.x.chat.attach", "pb.x.phone.find"] {
             assert!(super::service_kind(k), "{k}");
         }
         for k in ["pb.x.screen.frame", "pb.x.call", "pb.x.info"] {

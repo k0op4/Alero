@@ -388,6 +388,7 @@ class _Paired extends StatelessWidget {
                     StatusLine(p),
                     if (facts.isNotEmpty)
                       MotionFade(
+                        start: true,
                         child: Text(
                           facts,
                           key: ValueKey(facts),

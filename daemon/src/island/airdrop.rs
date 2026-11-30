@@ -27,6 +27,61 @@ const FLY: f32 = 0.40;
 /// Where the picture is, from the top of the card.
 const CENTER_Y: f32 = 64.0;
 
+/// The drawing that fills like a glass: a phone when a file goes to the phone, a computer when one comes in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Device {
+    Phone,
+    Computer,
+}
+
+/// Draws `dev` through `tf` (its own units, centred on 0, 0): the screen tinted by `accent` (brighter with `glow`) and
+/// filled from the bottom up to `level` (0..1) with a surface that ripples by `amp`, then its outline in `fg`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_device(cv: &mut Canvas, dev: Device, tf: Transform, level: f32, amp: f32, clock: f32, fg: Rgb, accent: Rgb, glow: f32) {
+    let ((bx, by, bw, bh, br), (sx, sy, sw, sh, sr)) = match dev {
+        Device::Phone => ((-24.0, -42.0, 48.0, 84.0, 11.0), (-20.0, -38.0, 40.0, 76.0, 8.0)),
+        Device::Computer => ((-36.0, -31.0, 72.0, 50.0, 9.0), (-32.0, -27.0, 64.0, 42.0, 6.0)),
+    };
+    let at = |x: f32, y: f32| {
+        let mut pt = Point::from_xy(x, y);
+        tf.map_point(&mut pt);
+        (pt.x, pt.y)
+    };
+    if let Some(sc) = rounded(sx, sy, sw, sh, sr).and_then(|p| p.transform(tf)) {
+        cv.fill_path(&sc, color(accent, 0.10 + 0.08 * glow), None);
+        if level > 0.001 {
+            let (bottom, y) = (sy + sh + 2.0, sy + sh * (1.0 - level));
+            let mut pb = PathBuilder::new();
+            let (x0, y0) = at(sx - 2.0, bottom);
+            pb.move_to(x0, y0);
+            for i in 0..=22 {
+                let x = sx - 2.0 + (sw + 4.0) * i as f32 / 22.0;
+                let (px, py) = at(x, y + (x / 5.0 + clock * 7.0).sin() * amp);
+                pb.line_to(px, py);
+            }
+            let (x1, y1) = at(sx + sw + 2.0, bottom);
+            pb.line_to(x1, y1);
+            pb.close();
+            if let (Some(liquid), Some(mask)) = (pb.finish(), cv.mask_path(&sc)) {
+                cv.fill_path(&liquid, color(accent, 1.0), Some(&mask));
+            }
+        }
+    }
+    if let Some(b) = rounded(bx, by, bw, bh, br).and_then(|p| p.transform(tf)) {
+        cv.stroke_path(&b, color(fg, 1.0), 2.4, None);
+    }
+    // The phone's speaker slot; the computer's stand.
+    let bits: &[(f32, f32, f32, f32, f32)] = match dev {
+        Device::Phone => &[(-6.0, -38.0, 12.0, 3.4, 1.7)],
+        Device::Computer => &[(-4.0, 19.0, 8.0, 6.0, 1.0), (-15.0, 24.0, 30.0, 3.6, 1.8)],
+    };
+    for &(x, y, w, h, r) in bits {
+        if let Some(sp) = rounded(x, y, w, h, r).and_then(|p| p.transform(tf)) {
+            cv.fill_path(&sp, color(fg, 1.0), None);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stage {
     Idle,
@@ -276,41 +331,14 @@ impl AirDrop {
             tf.map_point(&mut pt);
             (pt.x, pt.y)
         };
-        let body_p = rounded(-24.0, -42.0, 48.0, 84.0, 11.0).and_then(|p| p.transform(tf));
-        let screen = rounded(-20.0, -38.0, 40.0, 76.0, 8.0).and_then(|p| p.transform(tf));
-
         // The screen: tinted, brighter while a file is over it, then filling like a glass as the file goes.
-        if let Some(sc) = &screen {
-            cv.fill_path(sc, color(accent, 0.10 + 0.08 * self.glow), None);
-            let level = match self.stage {
-                Stage::Send | Stage::Failed => self.ring.value.clamp(0.0, 1.0),
-                Stage::Done => 1.0,
-                _ => 0.0,
-            };
-            if level > 0.001 {
-                let (y, amp) = (38.0 - 76.0 * level, if self.stage == Stage::Send && !self.reduced { 2.4 } else { 0.0 });
-                let mut pb = PathBuilder::new();
-                let (x0, y0) = at(-22.0, 40.0);
-                pb.move_to(x0, y0);
-                for i in 0..=22 {
-                    let x = -22.0 + 2.0 * i as f32;
-                    let (px, py) = at(x, y + (x / 5.0 + self.clock * 7.0).sin() * amp);
-                    pb.line_to(px, py);
-                }
-                let (x1, y1) = at(22.0, 40.0);
-                pb.line_to(x1, y1);
-                pb.close();
-                if let (Some(liquid), Some(mask)) = (pb.finish(), cv.mask_path(sc)) {
-                    cv.fill_path(&liquid, color(accent, 1.0), Some(&mask));
-                }
-            }
-        }
-        if let Some(b) = &body_p {
-            cv.stroke_path(b, color(look.fg, 1.0), 2.4, None);
-        }
-        if let Some(sp) = rounded(-6.0, -38.0, 12.0, 3.4, 1.7).and_then(|p| p.transform(tf)) {
-            cv.fill_path(&sp, color(look.fg, 1.0), None);
-        }
+        let level = match self.stage {
+            Stage::Send | Stage::Failed => self.ring.value.clamp(0.0, 1.0),
+            Stage::Done => 1.0,
+            _ => 0.0,
+        };
+        let amp = if self.stage == Stage::Send && !self.reduced { 2.4 } else { 0.0 };
+        draw_device(cv, Device::Phone, tf, level, amp, self.clock, look.fg, accent, self.glow);
         // A down arrow bobbing on the screen: "drop it in here".
         let arrow = match self.stage {
             Stage::Hover => 1.0,
@@ -370,11 +398,19 @@ impl AirDrop {
     }
 
     /// The closed island while a file is dragged toward it: the same phone, small, with its arrow (`a` fades it in).
-    pub fn draw_hint(cv: &mut Canvas, c: (f32, f32), fg: Rgb, accent: Rgb, a: f32) {
-        if let Some(p) = rounded(c.0 - 7.0, c.1 - 11.0, 14.0, 22.0, 3.6) {
-            cv.stroke_path(&p, color(fg, a), 1.6, None);
+    /// It grows with the bar, so it never sticks out of one that is still opening.
+    pub fn draw_hint(cv: &mut Canvas, pill: R, fg: Rgb, accent: Rgb, a: f32) {
+        // 23.6: the phone with its outline; 6 px of the bar above and below it.
+        let k = ((pill.h - 12.0) / 23.6).clamp(0.0, 1.0);
+        if k < 0.05 {
+            return;
         }
-        stroke_lines(cv, &[&[(c.0, c.1 - 5.0), (c.0, c.1 + 4.0)], &[(c.0 - 3.2, c.1 + 1.0), (c.0, c.1 + 4.2), (c.0 + 3.2, c.1 + 1.0)]], color(accent, a), 1.6);
+        let c = (pill.cx(), pill.cy());
+        let at = |x: f32, y: f32| (c.0 + x * k, c.1 + y * k);
+        if let Some(p) = rounded(c.0 - 7.0 * k, c.1 - 11.0 * k, 14.0 * k, 22.0 * k, 3.6 * k) {
+            cv.stroke_path(&p, color(fg, a), 1.6 * k, None);
+        }
+        stroke_lines(cv, &[&[at(0.0, -5.0), at(0.0, 4.0)], &[at(-3.2, 1.0), at(0.0, 4.2), at(3.2, 1.0)]], color(accent, a), 1.6 * k);
     }
 
     /// The compact closed island while a file goes: its thumbnail at the left, a tiny progress ring at the right.
@@ -429,7 +465,7 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
 }
 
 /// Open polylines with round ends (arrows, the check).
-fn stroke_lines(cv: &mut Canvas, lines: &[&[(f32, f32)]], c: tiny_skia::Color, width: f32) {
+pub(super) fn stroke_lines(cv: &mut Canvas, lines: &[&[(f32, f32)]], c: tiny_skia::Color, width: f32) {
     let mut pb = PathBuilder::new();
     for l in lines {
         pb.move_to(l[0].0, l[0].1);
@@ -474,7 +510,7 @@ fn thumb(cv: &mut Canvas, look: &Look, p: (f32, f32), side: f32, a: f32) {
 }
 
 /// An arc of `sweep` radians (clockwise on screen) starting at angle `a0`, in cubic pieces of at most a quarter turn.
-fn arc(c: (f32, f32), r: f32, a0: f32, sweep: f32) -> Option<tiny_skia::Path> {
+pub(super) fn arc(c: (f32, f32), r: f32, a0: f32, sweep: f32) -> Option<tiny_skia::Path> {
     let mut pb = PathBuilder::new();
     pb.move_to(c.0 + r * a0.cos(), c.1 + r * a0.sin());
     let n = (sweep / (PI / 2.0)).ceil().max(1.0) as usize;

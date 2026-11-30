@@ -14,7 +14,8 @@ use pb_core::ipc::Cmd;
 
 static QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static READY: Condvar = Condvar::new();
-const QUEUE_MAX: usize = 256;
+// Room for a few hundred files starting at once: a dropped end would leave their notification open.
+const QUEUE_MAX: usize = 2048;
 
 /// Called for every engine event; keeps what the service needs as JSON lines.
 pub(crate) fn push(e: &core::Event) {

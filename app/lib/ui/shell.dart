@@ -9,6 +9,7 @@ import 'package:flutter/physics.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../batch.dart';
 import '../hub.dart';
 import '../native.dart';
 import '../src/rust/api/engine.dart' as pb;
@@ -24,7 +25,7 @@ import 'qollqe_motion.dart';
 import 'call_bar.dart';
 import 'calls_screen.dart';
 import 'vault.dart';
-import 'messages.dart';
+import 'messages.dart' show MessagesScreen;
 import 'nav.dart';
 import 'pc_control.dart';
 import 'pc_screen.dart';
@@ -154,8 +155,10 @@ class _ShellState extends State<Shell>
           .firstOrNull ??
       widget.initialSection;
   late final StreamSubscription<String> _msgs;
-  bool _shareOpen = false, _shotOpen = false, _receiveOpen = false;
-  final _received = <String>{};
+  bool _shareOpen = false, _shotOpen = false;
+
+  /// The windows showing transfers, at most one each way; more files that start meanwhile join the one open.
+  final _transfers = <bool, ValueNotifier<List<Batch>>>{};
 
   /// Phone layout: true while the page is scrolled away from its top; the bottom bar shrinks meanwhile.
   final _compactBar = ValueNotifier<bool>(false);
@@ -193,11 +196,21 @@ class _ShellState extends State<Shell>
       }
     });
     hub.addListener(_questions);
-    hub.confirmSend = (files, to) async {
-      if (!mounted) return true;
-      final ok = await showSendPreview(context, files, to);
-      if (ok && mounted) showSendProgress(context, hub, files.length);
-      return ok;
+    hub.confirmSend = (files, to) async =>
+        !mounted || await showSendPreview(context, files, to);
+    hub.onBatch = (b) {
+      if (!mounted) return;
+      final open = _transfers[b.incoming];
+      if (open != null) {
+        if (!open.value.contains(b)) open.value = [...open.value, b];
+        return;
+      }
+      final shown = _transfers[b.incoming] = ValueNotifier([b]);
+      showTransfer(
+        context,
+        hub,
+        shown,
+      ).whenComplete(() => _transfers.remove(b.incoming));
     };
     hub.onIslandControl = (id, what) {
       if (mounted) runIslandControl(context, hub, id, what);
@@ -217,6 +230,7 @@ class _ShellState extends State<Shell>
   @override
   void dispose() {
     hub.confirmSend = null;
+    hub.onBatch = null;
     hub.onIslandControl = null;
     WidgetsBinding.instance.removeObserver(this);
     if (Native.pc) windowManager.removeListener(this);
@@ -264,6 +278,9 @@ class _ShellState extends State<Shell>
 
   void _go(Section s) {
     _compactBar.value = false; // a new screen starts at its top
+    // The page fades in as one piece. Its cards must not each fade, slide and scale inside that at the same time:
+    // every one is another full-size layer for the GPU, and the first frames of the change were dropped.
+    if (s != _section) Entrance.hush();
     setState(() => _section = s);
   }
 
@@ -328,34 +345,17 @@ class _ShellState extends State<Shell>
       final route = _offerRoute = DialogRoute<bool>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => _OfferDialog(o),
+        builder: (_) => _OfferDialog(hub),
       );
       Navigator.of(context).push(route).then((ok) {
         _offerRoute = null;
-        if (hub.offer != null) hub.answerOffer(ok ?? false);
+        // The same question: another device's offer, waiting behind it, gets its own.
+        if (hub.offer?.peerId == o.peerId) hub.answerOffer(ok ?? false);
+        if (mounted) _questions();
       });
     } else if (o == null && _offerRoute != null && _offerRoute!.isActive) {
       Navigator.of(context).removeRoute(_offerRoute!);
     }
-    // A file starts arriving: its progress, then «Finalizado» with the file. Hidden ones do not come back.
-    final arriving = {
-      for (final x in hub.active)
-        if (x.incoming && !x.quiet) x.id,
-    };
-    if (arriving.difference(_received).isNotEmpty && !_receiveOpen) {
-      _receiveOpen = true;
-      showTransfer(
-        context,
-        hub,
-        incoming: true,
-        before: {
-          for (final x in hub.active)
-            if (!arriving.contains(x.id)) x.id,
-          for (final d in hub.ended) d.x.id,
-        },
-      ).whenComplete(() => _receiveOpen = false);
-    }
-    _received.addAll(arriving);
     if (hub.shot != null && !_shotOpen) {
       _shotOpen = true;
       showShot(context, hub).whenComplete(() => _shotOpen = false);
@@ -392,8 +392,6 @@ class _ShellState extends State<Shell>
     listenable: Listenable.merge([hub, hub.sms]),
     builder: (context, _) => LayoutBuilder(
       builder: (context, box) {
-        // Adapted from Orion Store's AnimatedContent(tab): 0.98 -> 1 scale
-        // and effect fade, reversed naturally when the destination leaves.
         // Both Windows and Android use this same transition.
         final page = PageTransitionSwitcher(
           duration: motion(context, Spring.spatial.settle),
@@ -409,17 +407,11 @@ class _ShellState extends State<Shell>
   );
 
   int _badge(Section s) => switch (s) {
-    Section.notifications => hub.notifs.values.expand((items) => items).length,
-    // The connected phone only, as the Mensajes list itself shows it.
-    Section.messages => switch (hub.connectedPhone?.id) {
-      final id? => Convo.unreadCount(
-        hub.sms.peerId == id && hub.info[id]?.sms == true
-            ? hub.sms.threads
-            : const [],
-        hub.notifs[id] ?? const [],
-      ),
+    Section.notifications => switch (notifPeer(hub)?.id) {
+      final id? => hub.freshNotifs(id).length,
       null => 0,
     },
+    Section.messages => hub.unreadConvos,
     _ => 0,
   };
 
@@ -557,43 +549,48 @@ class _ShellState extends State<Shell>
       backgroundColor: s.surface,
       body: Row(
         children: [
-          // The menu springs its width and the page's left edge follows it on every frame, so the cards stretch
-          // with it instead of jumping to their final size first. Home picks its columns from the window width
-          // (MediaQuery), so those stay put; a card's own LayoutBuilder switches once, as the edge passes it.
+          // The menu springs its width and the page slides with its edge, already laid out for where the menu is
+          // going: one layout per fold, then only movement. Laying it out at every width in between made cards and
+          // grids change their columns and heights mid-way, and cross-fading the two layouts showed both at once.
           Expanded(
-            child: AnimatedBuilder(
-              animation: _menu,
-              builder: (context, content) {
-                // The spring overshoots a few px; never thinner than the icons need (a narrower row overflowed).
-                final w = math.max(_menu.value, _menuShut);
-                return Stack(
-                  children: [
-                    Positioned(
-                      left: w,
-                      top: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: content!,
-                    ),
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: w,
-                      child: ClipRect(
-                        child: ColoredBox(color: s.surface, child: menu(w)),
+            child: LayoutBuilder(
+              builder: (context, box) => AnimatedBuilder(
+                animation: _menu,
+                builder: (context, content) {
+                  // The spring overshoots a few px; never thinner than the icons need (a narrower row overflowed).
+                  final w = math.max(_menu.value, _menuShut);
+                  final rest = _sidebarCollapsed ? _menuShut : _menuOpen;
+                  return Stack(
+                    children: [
+                      Positioned(
+                        left: w,
+                        top: 0,
+                        bottom: 0,
+                        width: box.maxWidth - rest,
+                        child: content!,
                       ),
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: w,
+                        child: ClipRect(
+                          child: ColoredBox(color: s.surface, child: menu(w)),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+                child: RepaintBoundary(
+                  child: ColoredBox(
+                    color: s.surface,
+                    child: Column(
+                      children: [
+                        CallBar(hub),
+                        Expanded(child: _Drop(hub, child: page)),
+                      ],
                     ),
-                  ],
-                );
-              },
-              child: ColoredBox(
-                color: s.surface,
-                child: Column(
-                  children: [
-                    CallBar(hub),
-                    Expanded(child: _Drop(hub, child: page)),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1188,47 +1185,74 @@ class _PairDialog extends StatelessWidget {
   }
 }
 
-class _OfferDialog extends StatelessWidget {
-  const _OfferDialog(this.o);
-  final pb.Event_TransferOffer o;
+class _OfferDialog extends StatefulWidget {
+  const _OfferDialog(this.hub);
+  final Hub hub;
 
   @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
-    return AlertDialog(
-      icon: const Icon(FluentIcons.arrow_download_24_regular),
-      title: const Text('Archivo entrante'),
-      content: Row(
-        children: [
-          FileTile(o.name),
-          const SizedBox(width: Gap.m),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(o.name, style: t.titleSmall),
-                Text(
-                  tr('{} · de {}', [size(o.size.toInt()), o.peerName]),
-                  style: t.bodySmall?.copyWith(color: context.pal.muted),
-                ),
-              ],
+  State<_OfferDialog> createState() => _OfferDialogState();
+}
+
+class _OfferDialogState extends State<_OfferDialog> {
+  late var _group = widget.hub.offerGroup;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.hub,
+    builder: (context, _) {
+      // More files of the same send join the question; once answered it keeps its text while it closes.
+      final now = widget.hub.offerGroup;
+      if (now.isNotEmpty &&
+          (_group.isEmpty || now.first.peerId == _group.first.peerId)) {
+        _group = now;
+      }
+      // Gone before it was ever drawn: the shell closes it.
+      if (_group.isEmpty) return const SizedBox.shrink();
+      final t = Theme.of(context).textTheme;
+      final o = _group.first;
+      final bytes = _group.fold<int>(0, (n, o) => n + o.size.toInt());
+      return AlertDialog(
+        icon: const Icon(FluentIcons.arrow_download_24_regular),
+        title: Text(
+          _group.length == 1 ? 'Archivo entrante' : 'Archivos entrantes',
+        ),
+        content: Row(
+          children: [
+            FileTile(o.name),
+            const SizedBox(width: Gap.m),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _group.length == 1
+                        ? o.name
+                        : tr('{} y {} más', [o.name, _group.length - 1]),
+                    style: t.titleSmall,
+                  ),
+                  Text(
+                    tr('{} · de {}', [size(bytes), o.peerName]),
+                    style: t.bodySmall?.copyWith(color: context.pal.muted),
+                  ),
+                ],
+              ),
             ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Rechazar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(_group.length == 1 ? 'Aceptar' : 'Aceptar todos'),
           ),
         ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('Rechazar'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Aceptar'),
-        ),
-      ],
-    );
-  }
+      );
+    },
+  );
 }
 
 /// Asks before destructive actions. Returns true only on explicit confirmation.

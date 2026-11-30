@@ -184,7 +184,7 @@ class PbService : Service() {
             main.post {
                 stopper?.let(main::removeCallbacks)
                 stopper = null
-                if (names.isNotEmpty() || Prefs.background(app)) {
+                if (names.isNotEmpty() || (Prefs.background(app) && !Features.allPaused())) {
                     val text = if (names.isEmpty()) WAITING else Tr.t("Conectado a ${names.joinToString(", ")}", "Connected to ${names.joinToString(", ")}")
                     try {
                         app.startForegroundService(Intent(app, PbService::class.java).putExtra(TEXT, text))
@@ -192,7 +192,9 @@ class PbService : Service() {
                         // Android refuses to start a foreground service from the background in some states: the
                         // connection simply lives as long as the process does.
                     }
-                } else if (!linger) {
+                } else if (!linger || Features.allPaused()) {
+                    // Known at once, not when Android gets to destroy it: the next event must not revive it.
+                    running = false
                     app.stopService(Intent(app, PbService::class.java))
                 } else {
                     if (running) {
@@ -201,7 +203,10 @@ class PbService : Service() {
                             app.startForegroundService(Intent(app, PbService::class.java).putExtra(TEXT, WAITING))
                         } catch (_: Exception) {}
                     }
-                    stopper = Runnable { app.stopService(Intent(app, PbService::class.java)) }.also { main.postDelayed(it, GRACE_MS) }
+                    stopper = Runnable {
+                        running = false
+                        app.stopService(Intent(app, PbService::class.java))
+                    }.also { main.postDelayed(it, GRACE_MS) }
                 }
             }
         }

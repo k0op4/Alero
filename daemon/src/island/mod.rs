@@ -11,6 +11,7 @@ pub mod gfx;
 pub mod link;
 pub mod media;
 pub mod model;
+mod mosaic;
 pub mod motion;
 pub mod pc;
 pub mod run;
@@ -54,6 +55,10 @@ impl EngineExec {
 impl Exec for EngineExec {
     fn peers(&self) -> Vec<PeerView> {
         self.engine.peers()
+    }
+
+    fn source(&self, id: &str) -> Option<PathBuf> {
+        self.engine.transfer_source(id)
     }
 
     fn run(&self, cmd: Cmd, ctx: &Ctx) -> Option<(bool, String, String)> {
@@ -119,7 +124,7 @@ impl Exec for EngineExec {
                 return Some((true, t("Archivo descartado", "File discarded").into(), t("Solo se borró la copia del ordenador", "Only the computer's copy was deleted").into()));
             }
             // run.rs carries these out itself.
-            Cmd::Beep | Cmd::Adb { .. } | Cmd::AskPcVolume | Cmd::PcMute { .. } | Cmd::PcPower(_) | Cmd::PcShot | Cmd::Lyrics { .. } | Cmd::SaveLyrics(_) | Cmd::Keyboard(_) | Cmd::Thumb { .. } => {}
+            Cmd::Beep | Cmd::Adb { .. } | Cmd::AskPcVolume | Cmd::PcMute { .. } | Cmd::PcPower(_) | Cmd::PcShot | Cmd::Lyrics { .. } | Cmd::SaveLyrics(_) | Cmd::Keyboard(_) | Cmd::Thumb { .. } | Cmd::BatchThumb { .. } => {}
         }
         None
     }

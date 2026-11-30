@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.service.notification.StatusBarNotification
 import android.telecom.TelecomManager
 import org.json.JSONObject
@@ -21,6 +22,14 @@ import org.json.JSONObject
 object Calls {
     private lateinit var ctx: Context
     private var current: StatusBarNotification? = null
+    /** When the call in progress was answered (elapsedRealtime); 0: none. It outlives the notification's changes. */
+    private var startedAt = 0L
+
+    /** The notification's own timer when it shows one (it may be older than this process), else now. */
+    private fun answered(n: Notification): Long {
+        val now = SystemClock.elapsedRealtime()
+        return now - if (n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)) callAge(n.`when`, System.currentTimeMillis()) else 0L
+    }
 
     val permissions = arrayOf(Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CALL_LOG)
 
@@ -50,9 +59,12 @@ object Calls {
             else -> intent(sbn, Notification.EXTRA_ANSWER_INTENT) != null ||
                 (sbn.notification.actions?.size ?: 0) >= 2 && sbn.notification.fullScreenIntent != null
         }
+        if (!ringing && startedAt == 0L) startedAt = answered(sbn.notification)
         return JSONObject()
             .put("active", true)
             .put("ringing", ringing)
+            // How long it has been going on: the computer may have met the call late, or lost the phone for a moment.
+            .put("elapsed", if (ringing || startedAt == 0L) -1 else (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0))
             .put("name", (x.getCharSequence(Notification.EXTRA_TITLE) ?: "").toString().take(200))
             .put("text", (x.getCharSequence(Notification.EXTRA_TEXT) ?: "").toString().take(200))
             .put("canAnswer", ringing && (intent(sbn, Notification.EXTRA_ANSWER_INTENT) != null || has(Manifest.permission.ANSWER_PHONE_CALLS)))
@@ -68,7 +80,23 @@ object Calls {
 
     // Signal (and other apps) swap their call notification for a new one as the call changes: removed, then posted.
     // Said at once, the computer would end the call and start another, its timer back at 0:00.
-    private val ended = Runnable { if (current == null && allowed()) Bridge.broadcast("pb.x.call", JSONObject().put("active", false)) }
+    private val ended = object : Runnable {
+        override fun run() {
+            if (current != null) return
+            // Between one notification and the next the call itself goes on: not over while the phone is in it.
+            if (startedAt != 0L && inCall()) {
+                main.postDelayed(this, 1500)
+                return
+            }
+            startedAt = 0L
+            if (allowed()) Bridge.broadcast("pb.x.call", JSONObject().put("active", false))
+        }
+    }
+
+    private fun inCall() = try {
+        audio().mode.let { it == AudioManager.MODE_IN_CALL || it == AudioManager.MODE_IN_COMMUNICATION } &&
+            ctx.getSystemService(TelecomManager::class.java).isInCall
+    } catch (_: SecurityException) { false }
 
     fun posted(sbn: StatusBarNotification) {
         if (!allowed()) return
@@ -141,3 +169,6 @@ object Calls {
         return null
     }
 }
+
+/** Age in ms of a call whose notification counts from [since]; 0 if that cannot be (not set, in the future, over a day). */
+internal fun callAge(since: Long, now: Long): Long = (now - since).takeIf { since > 0 && it in 0..86_400_000L } ?: 0L

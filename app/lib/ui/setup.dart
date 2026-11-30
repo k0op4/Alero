@@ -104,6 +104,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 Text(title, style: Theme.of(context).textTheme.titleSmall),
                 Text(why),
                 MotionFade(
+                  start: true,
                   child: ok
                       ? Padding(
                           key: const ValueKey('ok'),

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'chats.dart';
 import 'hub.dart';
 import 'remote.dart';
 import 'l10n.dart' show tx;
@@ -45,30 +46,32 @@ class SmsClient extends ChangeNotifier {
   /// mid-typing), only retry once the phone stopped answering.
   void start(String peer) {
     if (peerId == peer) {
-      if (error == 'offline' && !loading) refresh();
+      if ((error == 'offline' || _stale) && !loading) refresh();
       return;
     }
     peerId = peer;
+    open = null;
     threads = [];
     messages.clear();
+    _pending.clear();
     error = null;
     refresh();
   }
 
-  void close() {
+  /// The phone (re)connected: changes made meanwhile were not announced, so what is here may be old.
+  void stale(String peer) {
+    if (peer != peerId) return;
+    _stale = true;
     _timeout?.cancel();
-    _debounce?.cancel();
-    peerId = null;
-    open = null;
-    threads = [];
-    messages.clear();
-    error = null;
-    loading = false;
+    loading = false; // an answer from before the drop will not come
   }
+
+  bool _stale = false;
 
   void refresh() {
     if (peerId == null) return;
     loading = true;
+    _stale = false;
     hub.sendMessage(peerId!, 'pb.x.sms.threads.request', {});
     if (open != null) {
       hub.sendMessage(peerId!, 'pb.x.sms.thread', {'thread': open});
@@ -81,6 +84,16 @@ class SmsClient extends ChangeNotifier {
       notifyListeners();
     });
     notifyListeners();
+  }
+
+  final _pending = <int, List<(ChatMsg, Set<String>)>>{};
+
+  /// The messages of a thread with the ones just sent from here, which the phone lists a moment later.
+  List<ChatMsg>? messagesOf(int thread) {
+    final known = messages[thread];
+    if (known == null) return null;
+    final waiting = _pending[thread] ?? const <(ChatMsg, Set<String>)>[];
+    return waiting.isEmpty ? known : mergeReplies(known, waiting);
   }
 
   void select(int thread) {
@@ -103,6 +116,13 @@ class SmsClient extends ChangeNotifier {
           const Duration(seconds: 15),
           onTimeout: () => throw TimeoutException(tx('sin respuesta')),
         )
+        .then((_) {
+          (_pending[thread] ??= []).add((
+            ChatMsg(body: text, time: DateTime.now(), out: true),
+            {for (final m in messages[thread] ?? const <ChatMsg>[]) msgKey(m)},
+          ));
+          notifyListeners();
+        })
         .whenComplete(() => _sends.remove(request));
   }
 
@@ -125,6 +145,7 @@ class SmsClient extends ChangeNotifier {
           for (final t in (b['items'] as List? ?? []))
             if (t is Map) SmsThread(t),
         ];
+        hub.smsListed(peer);
       case 'pb.x.sms.messages':
         final id = (b['thread'] as num?)?.toInt();
         if (id == null) return;
@@ -132,6 +153,14 @@ class SmsClient extends ChangeNotifier {
           for (final m in (b['items'] as List? ?? []))
             if (m is Map) ChatMsg.fromSms(m),
         ];
+        // Listed by the phone now (or old enough that it never will be): the phone's copy is the one to show.
+        _pending[id]?.removeWhere(
+          (p) =>
+              messages[id]!.any(
+                (m) => m.out && m.body == p.$1.body && !p.$2.contains(msgKey(m)),
+              ) ||
+              DateTime.now().difference(p.$1.time).inMinutes >= 2,
+        );
       case 'pb.x.sms.sent':
         final done = _sends[b['request'] as String? ?? ''];
         if (done == null || done.isCompleted) return;
@@ -153,7 +182,8 @@ class SmsClient extends ChangeNotifier {
 
   @override
   void dispose() {
-    close();
+    _timeout?.cancel();
+    _debounce?.cancel();
     super.dispose();
   }
 }

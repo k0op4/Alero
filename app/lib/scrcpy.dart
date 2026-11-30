@@ -223,7 +223,10 @@ class Scrcpy {
 
   /// Every device adb sees, authorised or not, with its model (`adb devices -l`).
   static Future<List<AdbDevice>> list() async =>
-      parseDevices('${(await _run(['devices', '-l'])).stdout}');
+      last = parseDevices('${(await _run(['devices', '-l'])).stdout}');
+
+  /// The last answer of [list]: what a page shows until it asks again.
+  static List<AdbDevice> last = const [];
 
   /// The phone's screen as a PNG file on this computer (`screencap`, what the power+volume keys take).
   static Future<void> screenshot(String serial, String path) async {

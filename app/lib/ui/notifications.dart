@@ -7,6 +7,7 @@ import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import '../hub.dart';
 import '../native.dart';
 import '../remote.dart';
+import '../src/rust/api/engine.dart' as pb;
 import 'expressive.dart';
 import 'qollqe_motion.dart';
 import 'theme.dart';
@@ -22,6 +23,10 @@ String ago(DateTime t) {
   return tr('hace {} d', [d.inDays]);
 }
 
+/// The phone whose notifications the computer lists (and counts): the connected one, else the first paired.
+pb.Peer? notifPeer(Hub hub) =>
+    hub.connectedPhone ?? hub.peers.where((p) => p.trusted).firstOrNull;
+
 /// Full notifications destination for the desktop sidebar.
 class NotificationsScreen extends StatelessWidget {
   const NotificationsScreen(this.hub, {super.key});
@@ -29,10 +34,10 @@ class NotificationsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final peer = hub.peers.where((p) => p.trusted).firstOrNull;
+    final peer = notifPeer(hub);
     final list = peer == null
         ? const <PhoneNotif>[]
-        : hub.notifs[peer.id] ?? const <PhoneNotif>[];
+        : hub.freshNotifs(peer.id);
     return SafeArea(
       child: ListView(
         padding: const EdgeInsets.all(24),
@@ -84,7 +89,7 @@ class NotificationsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final list = hub.notifs[peerId] ?? const <PhoneNotif>[];
+    final list = hub.freshNotifs(peerId);
     final access = hub.info[peerId]?.notifAccess ?? false;
     final s = Theme.of(context).colorScheme;
     final Widget body;
@@ -172,7 +177,7 @@ class _AllDialog extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: hub,
     builder: (context, _) {
-      final list = hub.notifs[peerId] ?? const <PhoneNotif>[];
+      final list = hub.freshNotifs(peerId);
       return AlertDialog(
         title: Text(tr('Notificaciones · {}', [list.length])),
         content: SizedBox(
@@ -478,7 +483,10 @@ class _NotifRowState extends State<_NotifRow> {
                               key: ValueKey('hidden'),
                               width: double.infinity,
                             )
-                          : Padding(
+                          // Full width too: the crossfade centres what is narrower than the other one.
+                          : Container(
+                              width: double.infinity,
+                              alignment: Alignment.centerLeft,
                               key: const ValueKey('actions'),
                               padding: EdgeInsets.only(
                                 left: side + Gap.m * k - 12,

@@ -272,80 +272,212 @@ Widget _previewAction(BuildContext context, FsClient fs, List<FsEntry> chosen) =
     : const SizedBox.shrink();
 
 /// Double click on a file: look at it first (photos and videos big, the rest by its icon and details), then choose.
+/// The arrows (on screen and on the keyboard) go to the previous and next one of the folder.
 Future<void> _peek(BuildContext context, FsClient fs, FsEntry e) async {
   final media = _media(fs, e);
-  if (media) fs.wantBig(e);
-  final s = Theme.of(context).colorScheme;
-  final t = Theme.of(context).textTheme;
-  final pick = await showAleroDialog<String>(
+  // In a photo's preview «next» is the next photo, not the document between them.
+  final list = [
+    for (final x in fs.sorted)
+      if (!x.dir && (!media || _media(fs, x))) x,
+  ];
+  final at = list.indexWhere((x) => x.id == e.id);
+  final pick = await showAleroDialog<(String, FsEntry)>(
     context: context,
-    builder: (d) => AlertDialog(
-      title: Text(e.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-      content: SizedBox(
-        width: 560,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(Radii.tile),
-              child: SizedBox(
-                height: media ? 420 : 180,
-                child: ListenableBuilder(
-                  listenable: fs,
-                  builder: (_, _) {
-                    final big = fs.big(e);
-                    return MotionFade(
-                      child: big == null
-                          ? _Preview(fs, e, size: 180, key: const ValueKey('small'))
-                          : ColoredBox(
-                              key: const ValueKey('big'),
-                              color: s.surfaceContainerHighest,
-                              child: Image.memory(
-                                big,
-                                fit: BoxFit.contain,
-                                gaplessPlayback: true,
-                                semanticLabel: tr('Vista previa de {}', [e.name]),
+    builder: (_) =>
+        _Peek(fs, at < 0 ? [e] : list, at < 0 ? 0 : at, media: media),
+  );
+  if (context.mounted && pick != null) {
+    await _act(context, fs, pick.$2, pick.$1);
+  }
+}
+
+class _Peek extends StatefulWidget {
+  const _Peek(this.fs, this.list, this.at, {required this.media});
+  final FsClient fs;
+  final List<FsEntry> list;
+  final int at;
+  final bool media;
+
+  @override
+  State<_Peek> createState() => _PeekState();
+}
+
+class _PeekState extends State<_Peek> {
+  late int _at = widget.at;
+  bool _forward = true;
+  FsClient get fs => widget.fs;
+  FsEntry get e => widget.list[_at];
+
+  @override
+  void initState() {
+    super.initState();
+    _want();
+  }
+
+  /// This one first, then its neighbours, so the next one is there when it is asked for.
+  void _want() {
+    if (!widget.media) return;
+    for (final i in [_at, _at + 1, _at - 1]) {
+      if (i >= 0 && i < widget.list.length) fs.wantBig(widget.list[i]);
+    }
+  }
+
+  void _go(int by) {
+    final to = _at + by;
+    if (to < 0 || to >= widget.list.length) return;
+    setState(() {
+      _forward = by > 0;
+      _at = to;
+    });
+    _want();
+  }
+
+  Widget _arrow(IconData icon, String label, int by) {
+    final s = Theme.of(context).colorScheme;
+    final can = _at + by >= 0 && _at + by < widget.list.length;
+    return Padding(
+      padding: const EdgeInsets.all(Gap.s),
+      child: IconButton.filledTonal(
+        tooltip: tx(label),
+        style: IconButton.styleFrom(
+          backgroundColor: s.surface.withValues(alpha: .75),
+          foregroundColor: s.onSurface,
+        ),
+        onPressed: can ? () => _go(by) : null,
+        icon: Icon(icon),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    final screen = MediaQuery.sizeOf(context);
+    final many = widget.list.length > 1;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () => _go(1),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _go(-1),
+      },
+      child: Focus(
+        autofocus: true,
+        child: AlertDialog(
+          title: Text(e.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+          content: SizedBox(
+            width: widget.media ? (screen.width * .6).clamp(560, 1000) : 560,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Flexible: a short window shrinks the picture instead of overflowing.
+                Flexible(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(Radii.tile),
+                    child: SizedBox(
+                      height: widget.media
+                          ? (screen.height * .6).clamp(240, 720)
+                          : 180,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          MotionSwitch(
+                            forward: _forward,
+                            child: KeyedSubtree(
+                              key: ValueKey(e.id),
+                              child: _PeekImage(fs, e),
+                            ),
+                          ),
+                          if (many)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: _arrow(
+                                FluentIcons.chevron_left_24_regular,
+                                'Anterior',
+                                -1,
                               ),
                             ),
-                    );
-                  },
+                          if (many)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: _arrow(
+                                FluentIcons.chevron_right_24_regular,
+                                'Siguiente',
+                                1,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(height: Gap.m),
+                Text(
+                  [
+                    if (many)
+                      tr('{} de {}', [_at + 1, widget.list.length]),
+                    if (_ext(e.name).isNotEmpty) _ext(e.name),
+                    size(e.size),
+                    if (e.mtime.millisecondsSinceEpoch > 0) _date(e.mtime),
+                  ].join(' · '),
+                  style: t.bodyMedium?.copyWith(color: s.onSurfaceVariant),
+                ),
+              ],
             ),
-            const SizedBox(height: Gap.m),
-            Text(
-              [
-                if (_ext(e.name).isNotEmpty) _ext(e.name),
-                size(e.size),
-                if (e.mtime.millisecondsSinceEpoch > 0) _date(e.mtime),
-              ].join(' · '),
-              style: t.bodyMedium?.copyWith(color: s.onSurfaceVariant),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, ('delete', e)),
+              child: Text('Eliminar', style: TextStyle(color: s.error)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, ('rename', e)),
+              child: const Text('Renombrar'),
+            ),
+            FilledButton.tonal(
+              onPressed: () => Navigator.pop(context, ('download', e)),
+              child: const Text('Descargar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, ('open', e)),
+              child: const Text('Abrir en el ordenador'),
             ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(d, 'delete'),
-          child: Text('Eliminar', style: TextStyle(color: s.error)),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(d, 'rename'),
-          child: const Text('Renombrar'),
-        ),
-        FilledButton.tonal(
-          onPressed: () => Navigator.pop(d, 'download'),
-          child: const Text('Descargar'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(d, 'open'),
-          child: const Text('Abrir en el ordenador'),
-        ),
-      ],
-    ),
+    );
+  }
+}
+
+/// The picture of one file in the preview: the thumbnail until the big one arrives.
+class _PeekImage extends StatelessWidget {
+  const _PeekImage(this.fs, this.e);
+  final FsClient fs;
+  final FsEntry e;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: fs,
+    builder: (_, _) {
+      final big = fs.big(e);
+      return MotionFade(
+        layoutBuilder: (current, previous) =>
+            Stack(fit: StackFit.expand, children: [...previous, ?current]),
+        child: big == null
+            ? _Preview(fs, e, size: 180, key: const ValueKey('small'))
+            : ColoredBox(
+                key: const ValueKey('big'),
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                child: Image.memory(
+                  big,
+                  fit: BoxFit.contain,
+                  gaplessPlayback: true,
+                  semanticLabel: tr('Vista previa de {}', [e.name]),
+                ),
+              ),
+      );
+    },
   );
-  if (context.mounted && pick != null) await _act(context, fs, e, pick);
 }
 
 /// The phone's files, on the computer (ADR-0011). It lists what the phone chooses to show (photos, videos, music,
@@ -465,6 +597,9 @@ class _ExplorerScreenState extends State<ExplorerScreen> {
                             child: SingleChildScrollView(
                               child: Column(
                                 children: [
+                                  for (final b in hub.batches)
+                                    if (!b.closed && b.total > 1)
+                                      BatchRow(b, hub),
                                   for (final x in hub.active)
                                     TransferRow(x, hub),
                                 ],

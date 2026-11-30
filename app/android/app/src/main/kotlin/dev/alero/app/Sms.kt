@@ -26,7 +26,7 @@ object Sms {
     private lateinit var ctx: Context
     private val pool = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private val watchers = ConcurrentHashMap<String, Long>()
+    private val watchers = ConcurrentHashMap<String, Boolean>()
     private var observer: ContentObserver? = null
     private val threadsUri: Uri = Uri.parse("content://mms-sms/conversations?simple=true")
     private val addressesUri: Uri = Uri.parse("content://mms-sms/canonical-addresses")
@@ -49,7 +49,7 @@ object Sms {
             Bridge.sendTo(peer, "pb.x.sms.denied", JSONObject().put("reason", if (Prefs.sms(ctx)) "no_permission" else "not_allowed"))
             return
         }
-        watchers[peer] = System.currentTimeMillis()
+        watchers[peer] = true
         main.post { watch() }
         pool.execute {
             try {
@@ -100,8 +100,19 @@ object Sms {
             if (c.moveToFirst()) (c.getString(0) ?: "").split(' ').mapNotNull { all[it]?.takeIf { a -> a.isNotEmpty() } } else emptyList()
         } ?: emptyList()
 
+    /** Conversations with an unread received message: the thread's own flag goes stale on some phones. Null: unknown. */
+    private fun unread(): Set<Long>? = try {
+        val out = HashSet<Long>()
+        fun add(uri: Uri, box: String) = ctx.contentResolver.query(uri, arrayOf("thread_id"), "read = 0 AND $box = 1", null, null)
+            ?.use { c -> while (c.moveToNext()) out.add(c.getLong(0)) }
+        add(Telephony.Sms.CONTENT_URI, Telephony.Sms.TYPE)
+        add(Telephony.Mms.CONTENT_URI, Telephony.Mms.MESSAGE_BOX)
+        out
+    } catch (_: Exception) { null }
+
     private fun threads(): JSONArray {
         val all = addresses()
+        val unread = unread()
         val a = JSONArray()
         ctx.contentResolver.query(threadsUri, arrayOf("_id", "date", "message_count", "recipient_ids", "snippet", "read"), null, null, "date DESC")?.use { c ->
             while (c.moveToNext() && a.length() < THREADS) {
@@ -114,7 +125,7 @@ object Sms {
                     .put("addresses", JSONArray(who))
                     .put("name", who.joinToString(", ") { name(it) })
                     .put("snippet", (c.getString(4) ?: "").take(160))
-                    .put("read", c.getInt(5) != 0))
+                    .put("read", unread?.contains(c.getLong(0))?.not() ?: (c.getInt(5) != 0)))
             }
         }
         return a
@@ -209,7 +220,10 @@ object Sms {
         if (observer != null) return
         val o = object : ContentObserver(main) {
             private val tell = Runnable {
-                watchers.entries.removeIf { System.currentTimeMillis() - it.value > 600_000 }
+                // A computer keeps hearing of changes for as long as it is connected (it asks again when it comes back):
+                // dropping it after ten quiet minutes left its Mensajes frozen.
+                val here = Bridge.connected().toSet()
+                watchers.keys.removeIf { it !in here }
                 if (watchers.isEmpty()) {
                     ctx.contentResolver.unregisterContentObserver(this)
                     observer = null

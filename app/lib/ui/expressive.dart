@@ -77,7 +77,7 @@ bool calm(BuildContext c) => MediaQuery.of(c).disableAnimations;
 Duration motion(BuildContext c, Duration d) =>
     MediaQuery.of(c).disableAnimations ? Duration.zero : d * motionScale;
 
-/// Alero Island's way in, for the app: the content grows from 96 % on a spring, rises a little and fades in.
+/// The app's way in for new content: it rises a little on a spring and fades in.
 /// Plays once, when the widget first appears, and never while the window is being resized or the menu folds
 /// (widgets rebuilt by a new layout then would all fade in again: a flicker).
 class Entrance extends StatefulWidget {
@@ -116,7 +116,7 @@ class _EntranceState extends State<Entrance> {
       opacity: v.clamp(0.0, 1.0),
       child: Transform.translate(
         offset: Offset(0, (1 - v) * 14),
-        child: Transform.scale(scale: .96 + .04 * v, child: c),
+        child: c,
       ),
     ),
     // Painted once: the movement shifts a finished layer instead of repainting the content every frame.
@@ -124,8 +124,8 @@ class _EntranceState extends State<Entrance> {
   );
 }
 
-/// Pages on the computer open like the island: the new one grows from 94 % on a spring and fades in, the one
-/// below sinks back to 97 %. Android keeps its predictive back gesture.
+/// Pages on the computer rise a few pixels and fade in, over the one below. No scaling: a full page of text drawn at
+/// a new size every frame is what made «Acceso remoto» stutter. Android keeps its predictive back gesture.
 class IslandPageTransitionsBuilder extends PageTransitionsBuilder {
   const IslandPageTransitionsBuilder();
 
@@ -145,24 +145,16 @@ class IslandPageTransitionsBuilder extends PageTransitionsBuilder {
   ) {
     if (calm(context)) return child;
     // drive(), not CurvedAnimation: this runs on every rebuild and CurvedAnimation leaks a listener each time.
-    final grow = animation.drive(
-      Tween<double>(
-        begin: .94,
-        end: 1,
-      ).chain(CurveTween(curve: Spring.spatial)),
-    );
-    final fade = animation.drive(CurveTween(curve: Curves.easeOutCubic));
-    final sink = secondaryAnimation.drive(
-      Tween<double>(
-        begin: 1,
-        end: .97,
-      ).chain(CurveTween(curve: Curves.easeOutCubic)),
-    );
-    return ScaleTransition(
-      scale: sink,
-      child: FadeTransition(
-        opacity: fade,
-        child: ScaleTransition(scale: grow, child: child),
+    return FadeTransition(
+      opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)),
+      child: SlideTransition(
+        position: animation.drive(
+          Tween(
+            begin: const Offset(0, .02),
+            end: Offset.zero,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)),
+        ),
+        child: child,
       ),
     );
   }
@@ -212,43 +204,43 @@ class OrionPress extends StatelessWidget {
       QollqePress(onTap: onTap, radius: radius, child: child);
 }
 
-/// Orion Store's destination motion: the new page rises from 98% scale
-/// while fading in, and the outgoing page plays the exact inverse.
-/// No full-screen spring bounce or arbitrary direction-dependent slide.
+/// How one tab replaces another: the old page fades out quickly and the new one fades in. No scaling (text would be
+/// rasterised again at every size) and no layers inside the page's own: see `Shell._go`.
 ///
-/// PageTransitionSwitcher drives the leaving page with [secondaryAnimation]
-/// (its primary stays at 1), so the exit must read it or the old page stays
-/// opaque under the new one. The exit starts fast and ends in the first 35%
-/// (as Material's fade-through), so a page interrupted mid-entry clears at
-/// once and quick taps never stack visible pages. drive() instead of
-/// CurvedAnimation: the switcher calls this on every rebuild, and
-/// CurvedAnimation registers a status listener it never removes.
+/// The new page is painted from the very first frame, too faint to see, and nothing moves until [_warm]: what it
+/// costs the GPU to draw it for the first time (two frames on an integrated one) is paid while the old page is still.
+///
+/// PageTransitionSwitcher drives the leaving page with [secondaryAnimation] (its primary stays at 1), so the exit
+/// must read it or the old page stays opaque under the new one. drive() instead of CurvedAnimation: the switcher
+/// calls this on every rebuild, and CurvedAnimation registers a status listener it never removes.
 Widget orionTabTransition(
   Widget child,
   Animation<double> animation,
   Animation<double> secondaryAnimation,
-) {
-  final enter = animation.drive(CurveTween(curve: Curves.easeOutCubic));
-  final exit = secondaryAnimation.drive(
-    CurveTween(curve: const Interval(0, 0.35, curve: Curves.easeOutCubic)),
-  );
-  return _Leaving(
-    leaving: secondaryAnimation,
-    child: FadeTransition(
-      opacity: enter,
-      child: FadeTransition(
-        opacity: ReverseAnimation(exit),
-        child: ScaleTransition(
-          scale: enter.drive(Tween(begin: 0.98, end: 1)),
-          child: ScaleTransition(
-            scale: exit.drive(Tween(begin: 1, end: 0.98)),
-            child: RepaintBoundary(child: child),
-          ),
+) => _Leaving(
+  leaving: secondaryAnimation,
+  child: FadeTransition(
+    opacity: animation.drive(
+      Tween(begin: .004, end: 1.0).chain(
+        CurveTween(
+          curve: const Interval(_warm, 1, curve: Curves.easeOutCubic),
         ),
       ),
     ),
-  );
-}
+    child: FadeTransition(
+      opacity: secondaryAnimation.drive(
+        Tween(begin: 1.0, end: 0.0).chain(
+          CurveTween(
+            curve: const Interval(_warm, .5, curve: Curves.easeOutCubic),
+          ),
+        ),
+      ),
+      child: RepaintBoundary(child: child),
+    ),
+  ),
+);
+
+const _warm = .15;
 
 /// A page on its way out takes no taps, keys or focus, so a quick second tap
 /// always reaches the page that is arriving.

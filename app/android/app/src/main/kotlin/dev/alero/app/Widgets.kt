@@ -27,14 +27,23 @@ object WidgetData {
     /** A paired computer as the widgets draw it. */
     data class Pc(val id: String, var name: String, var online: Boolean, var battery: Int = -1, var charging: Boolean = false)
 
-    data class Transfer(val id: String, val name: String, val incoming: Boolean, var done: Long, val total: Long, var status: String)
+    data class Transfer(val id: String, val name: String, val incoming: Boolean, var done: Long, val total: Long, var status: String, val burst: Int = -1)
 
     data class Media(val title: String, val artist: String, val app: String, val playing: Boolean, val actions: Long)
 
     private val pcs = LinkedHashMap<String, Pc>()
     /** Newest first; the widgets show the active one and the two before it. */
     private val transfers = ArrayList<Transfer>()
-    private val transfer get() = transfers.firstOrNull()
+    private val transfer get() = transfers.filter { it.burst == burst }.let { now ->
+        // Several at once are one line, over when all of them are.
+        if (now.size < 2) transfers.firstOrNull() else Transfer(
+            "", Tr.t("${now.size} archivos", "${now.size} files"), now.first().incoming,
+            now.sumOf { if (it.status == "running") it.done else it.total }, now.sumOf { it.total },
+            if (now.any { it.status == "running" }) "running" else now.firstOrNull { it.status != "done" }?.status ?: "done",
+        )
+    }
+    /** Transfers that overlap in time share a number. */
+    private var burst = 0
     private var media: Media? = null
     private var ctx: Context? = null
     private val main = Handler(Looper.getMainLooper())
@@ -73,8 +82,10 @@ object WidgetData {
 
     fun transferStarted(e: JSONObject) = edit {
         transfers.removeAll { it.id == e.getString("id") }
-        transfers.add(0, Transfer(e.getString("id"), e.optString("name"), e.optBoolean("incoming"), 0, e.optLong("size"), "running"))
-        while (transfers.size > 3) transfers.removeAt(transfers.size - 1)
+        if (transfers.none { it.status == "running" }) burst++
+        transfers.add(0, Transfer(e.getString("id"), e.optString("name"), e.optBoolean("incoming"), 0, e.optLong("size"), "running", burst))
+        // The ones going now, and the last two before them.
+        while (transfers.size > 3 && transfers.last().burst != burst) transfers.removeAt(transfers.size - 1)
     }
 
     fun transferProgress(e: JSONObject) {
@@ -213,7 +224,7 @@ object WidgetData {
     private fun transfer(c: Context, layout: Int) = RemoteViews(c.packageName, layout).apply {
         setOnClickPendingIntent(R.id.t_root, open(c, "home"))
         setOnClickPendingIntent(R.id.t_send, open(c, "send"))
-        val older = transfers.drop(1).joinToString("\n") { WidgetText.recent(it.name, it.incoming, it.status) }
+        val older = (if (transfers.count { it.burst == burst } > 1) transfers.filter { it.burst != burst } else transfers.drop(1)).take(2).joinToString("\n") { WidgetText.recent(it.name, it.incoming, it.status) }
         setTextViewText(R.id.t_recent, older)
         setViewVisibility(R.id.t_recent, if (older.isEmpty()) View.GONE else View.VISIBLE)
         val t = transfer
@@ -298,7 +309,7 @@ object WidgetData {
         })
         // A transfer still running when the process dies did not finish: stored as failed.
         o.put("transfers", org.json.JSONArray().apply {
-            transfers.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("incoming", it.incoming).put("done", it.done).put("total", it.total).put("status", if (it.status == "running") "failed" else it.status)) }
+            transfers.take(3).forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("incoming", it.incoming).put("done", it.done).put("total", it.total).put("status", if (it.status == "running") "failed" else it.status)) }
         })
         prefs().edit().putString("state", o.toString()).apply()
     }

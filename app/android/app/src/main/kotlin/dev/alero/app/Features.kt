@@ -43,6 +43,9 @@ import java.io.File
 internal fun stopServiceImmediately(trusted: Boolean, state: String, detail: String): Boolean =
     !trusted || state == "Rejected" || detail == "paused"
 
+/** Every paired computer (its engine detail) was disconnected here on purpose. */
+internal fun onlyPaused(details: List<String>) = details.isNotEmpty() && details.all { it == "paused" }
+
 object Features {
     private lateinit var ctx: Context
     private val main = Handler(Looper.getMainLooper())
@@ -64,6 +67,8 @@ object Features {
         Phone.init(ctx)
         WidgetData.init(ctx)
         TransferNotices.init(ctx)
+        ChatAttach.init(ctx)
+        NotifListener.ensure(ctx)
         Thread(::loop, "pb-features").apply { isDaemon = true }.start()
         ctx.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
@@ -123,6 +128,7 @@ object Features {
             "TransferOffer" -> TransferNotices.offer(e)
             "TransferStarted" -> {
                 WidgetData.transferStarted(e)
+                ChatAttach.started(e)
                 TransferNotices.started(e)
             }
             "TransferProgress" -> {
@@ -131,6 +137,7 @@ object Features {
             }
             "TransferFinished" -> {
                 WidgetData.transferFinished(e)
+                ChatAttach.finished(e)
                 TransferNotices.finished(e)
                 Files.finished(e.getString("id"))
             }
@@ -147,9 +154,10 @@ object Features {
                     "pb.x.info" -> WidgetData.info(peer, body)
                     "pb.x.pcmedia.state" -> WidgetData.media(body)
                     "pb.x.phonecontrol" -> Notifier.controlled(peer, synchronized(online) { online[peer] } ?: Tr.t("Un ordenador", "A computer"), body.optBoolean("active"))
-                    "pb.x.clip" -> setClipboard(body.optString("text"))
+                    "pb.x.clip" -> setClipboard(body.optString("text"), synchronized(online) { online[peer] } ?: "")
                     "pb.x.media.cmd" -> main.post { NotifListener.command(body) }
                     "pb.x.media.request" -> NotifListener.mediaState()?.let { Bridge.sendTo(peer, "pb.x.media.state", it) }
+                    "pb.x.chat.attach" -> ChatAttach.ask(peer, body)
                     "pb.x.notif.dismiss" -> NotifListener.dismiss(body.optString("key"))
                     "pb.x.notif.action" -> main.post { NotifListener.act(body) }
                     "pb.x.notif.reply" -> main.post {
@@ -165,6 +173,16 @@ object Features {
             }
         }
     }
+
+    /**
+     * Every paired computer was disconnected here on purpose: there is nothing to wait for until the owner connects
+     * one again, so no service runs, whatever the background setting says.
+     */
+    fun allPaused(): Boolean = try {
+        val a = JSONArray(Bridge.peers() ?: "[]")
+        val mine = (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optBoolean("trusted") }
+        onlyPaused(mine.map { it.optString("detail") })
+    } catch (_: Throwable) { false }
 
     /** Everything a newly connected computer needs to draw this phone. */
     private fun hello(peer: String) {
@@ -386,9 +404,22 @@ object Features {
         return true
     }
 
+    /** With the app closed nobody adds the copy to its history: written down for the next time it opens (Hub reads it). */
+    private fun missed(text: String, from: String) = try {
+        val f = File(ctx.filesDir, "pb/clips-missed.json")
+        val old = try { JSONArray(f.readText()) } catch (_: Exception) { JSONArray() }
+        val all = JSONArray()
+        for (i in maxOf(0, old.length() - 29) until old.length()) all.put(old.get(i))
+        all.put(JSONObject().put("text", text).put("peer", from).put("time", System.currentTimeMillis()))
+        val tmp = File(f.path + ".tmp")
+        tmp.writeText(all.toString())
+        tmp.renameTo(f)
+    } catch (_: Exception) { false }
+
     /** Writing the clipboard is allowed in the background (only reading is restricted since Android 10). */
-    private fun setClipboard(text: String) {
+    private fun setClipboard(text: String, from: String) {
         if (text.isEmpty() || text.length > 60_000) return
+        if (!MainActivity.dart) missed(text, from)
         main.post {
             ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Alero", text))
         }

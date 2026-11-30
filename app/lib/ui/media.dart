@@ -299,6 +299,7 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
                       child: Align(
                         alignment: Alignment.centerLeft,
                         child: MotionFade(
+                          start: true,
                           child: Column(
                             key: ValueKey('${cm.title}|${cm.artist}'),
                             crossAxisAlignment: CrossAxisAlignment.start,

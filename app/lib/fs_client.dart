@@ -80,10 +80,18 @@ class FsClient extends ChangeNotifier {
   /// Asks for a picture big enough to look at (the grid's thumbnail stays as it is).
   void wantBig(FsEntry e) {
     if (e.dir || peerId == null || big(e) != null) return;
+    final key = '$root|${e.id}|big', at = DateTime.now();
+    final asked = _bigAsked[key];
+    if (asked != null && at.difference(asked).inSeconds < 6) return;
+    _bigAsked[key] = at;
     hub.sendMessage(peerId!, 'pb.x.fs.thumb', {'root': root, 'id': e.id, 'size': 1080});
   }
 
+  /// When each big picture was asked for: not twice while the answer is on its way.
+  final _bigAsked = <String, DateTime>{};
+
   void _clearPreviews() {
+    _bigAsked.clear();
     for (final timer in _thumbTimers.values) {
       timer.cancel();
     }
@@ -373,9 +381,12 @@ class FsClient extends ChangeNotifier {
         // Phones before the preview never send `size`.
         final key = ((b['size'] as num?) ?? 0) > 192 ? '$small|big' : small;
         try {
-          // Only the preview open now keeps its big picture.
-          if (key != small) _thumbs.removeWhere((k, _) => k.endsWith('|big'));
+          _thumbs.remove(key); // back at the end: the last ones seen are kept
           _thumbs[key] = base64Decode(b['jpeg'] as String);
+          _bigAsked.remove(key);
+          // Only the photo being looked at and its neighbours keep their big picture.
+          final bigs = _thumbs.keys.where((k) => k.endsWith('|big')).toList();
+          if (bigs.length > 6) _thumbs.remove(bigs.first);
           if (_thumbs.length > 500) _thumbs.remove(_thumbs.keys.first);
         } catch (_) {
           // damaged: the placeholder stays

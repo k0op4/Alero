@@ -72,6 +72,9 @@ Future<Uint8List> appIcon(Color color) async {
 
 /// A Hub that answers its own requests as a phone (or a computer) would.
 class ShotHub extends Hub {
+  @override
+  void saveSettings() {}
+
   void reply(String peer, String kind, Map<String, Object?> body) => scheduleMicrotask(
     () => onEvent(pb.Event.message(peerId: peer, kind: kind, body: jsonEncode(body))),
   );
@@ -348,6 +351,8 @@ ShotHub demo() {
     ].indexed)
       CallEntry({'name': n, 'number': num, 'type': ty, 'date': ago(i * 75), 'duration': i * 75}),
   ];
+  h.chats(phone.id).snapshot(h.notifs[phone.id]!);
+  h.sms.start(phone.id);
   h.sms.onMessage(phone.id, 'pb.x.sms.threads', {'items': smsThreads()});
   return h;
 }

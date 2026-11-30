@@ -193,6 +193,7 @@ class PhoneNotif {
       ),
       clearable = j['clearable'] != false,
       replyable = j['replyable'] == true,
+      files = [...?(j['files'] as List?)?.whereType<String>()],
       markable = j['markable'] == true,
       mutable = j['mutable'] == true,
       chat = j['chat'] == true,
@@ -206,6 +207,40 @@ class PhoneNotif {
   final String key, app, pkg, title, text;
   final DateTime time;
   final bool clearable, replyable;
+
+  /// The kinds of file (MIME types, `image/*`) its answer takes. Most apps take none: Android then lets nobody but
+  /// their owner put a file in the chat.
+  final List<String> files;
+
+  /// Whether the answer takes a file of this name.
+  bool takes(String name) {
+    final ext = name.split('.').last.toLowerCase();
+    final type = _types[ext] ?? 'application/octet-stream';
+    return files.any(
+      (f) =>
+          f == '*/*' ||
+          f == type ||
+          (f.endsWith('/*') && type.startsWith(f.substring(0, f.length - 1))),
+    );
+  }
+
+  static const _types = {
+    'jpg': 'image/jpeg',
+    'jpeg': 'image/jpeg',
+    'png': 'image/png',
+    'gif': 'image/gif',
+    'webp': 'image/webp',
+    'heic': 'image/heic',
+    'mp4': 'video/mp4',
+    'mov': 'video/quicktime',
+    'webm': 'video/webm',
+    'mkv': 'video/x-matroska',
+    'mp3': 'audio/mpeg',
+    'm4a': 'audio/mp4',
+    'ogg': 'audio/ogg',
+    'wav': 'audio/x-wav',
+    'pdf': 'application/pdf',
+  };
 
   /// The app has its own "mark as read" / "mute conversation" buttons.
   final bool markable, mutable;
@@ -382,7 +417,25 @@ class MediaState {
 }
 
 class ClipItem {
-  ClipItem(this.text, this.peerName, this.incoming) : time = DateTime.now();
+  ClipItem(this.text, this.peerName, this.incoming, [DateTime? at])
+    : time = at ?? DateTime.now();
+
+  static ClipItem? from(Map j) => j['text'] is! String || j['text'] == ''
+      ? null
+      : ClipItem(
+          j['text'] as String,
+          j['peer'] as String? ?? '',
+          j['in'] != false,
+          DateTime.fromMillisecondsSinceEpoch(
+            (j['time'] as num?)?.toInt() ?? 0,
+          ),
+        );
+  Map<String, Object?> toJson() => {
+    'text': text,
+    'peer': peerName,
+    'in': incoming,
+    'time': time.millisecondsSinceEpoch,
+  };
   final String text, peerName;
   final bool incoming;
   final DateTime time;

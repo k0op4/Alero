@@ -59,7 +59,11 @@ class NotifListener : NotificationListenerService() {
         pick(msm.getActiveSessions(cn))
         main.removeCallbacks(poll)
         main.postDelayed(poll, 2000)
+        // A call that was already going on when this process started.
+        try { activeNotifications.orEmpty().lastOrNull { Calls.isCall(it) }?.let(Calls::posted) } catch (_: Exception) {}
         Bridge.broadcast("pb.x.info", Features.info())
+        // What was posted or read while nobody listened (an update, a crash) never reached the computers.
+        snapshot()?.let { Bridge.broadcast("pb.x.notif.snapshot", it) }
     }
 
     override fun onListenerDisconnected() {
@@ -212,12 +216,14 @@ class NotifListener : NotificationListenerService() {
         val title = x.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = (x.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: x.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: ""
         if (title.isEmpty() && text.isEmpty()) return null
+        sbn.notification.shortcutId?.let { synchronized(shortcuts) { shortcuts[sbn.key] = it } }
         val action = sbn.notification.actions?.firstOrNull { a -> a.actionIntent != null && a.remoteInputs?.any { it.allowFreeFormInput } == true }
         if (action == null) replies.remove(sbn.key)
         else replies.put(sbn.key, ReplyTarget(action.actionIntent, action.remoteInputs), SystemClock.elapsedRealtime())
         return JSONObject()
             .put("key", sbn.key)
             .put("replyable", action != null)
+            .put("files", JSONArray(fileTypes(sbn.notification)))
             .put("app", appName(sbn.packageName))
             .put("pkg", sbn.packageName)
             .put("icon", if (withIcon) icon(sbn.packageName) else "")
@@ -250,6 +256,8 @@ class NotifListener : NotificationListenerService() {
         val self = (if (android.os.Build.VERSION.SDK_INT >= 28)
             (extras.get(Notification.EXTRA_MESSAGING_PERSON) as? android.app.Person)?.name?.toString() else null)
             ?: extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)?.toString()
+        // An answer sent from a computer is the owner's too, though some apps list it under another name.
+        val echo = answers.get(sbn.key, SystemClock.elapsedRealtime())
         for (p in raw.takeLast(10)) {
             val b = p as? Bundle ?: continue
             val text = b.getCharSequence("text")?.toString() ?: continue
@@ -257,7 +265,7 @@ class NotifListener : NotificationListenerService() {
                 (b.get("sender_person") as? android.app.Person)?.name?.toString() ?: b.getCharSequence("sender")?.toString()
             else b.getCharSequence("sender")?.toString()
             // No sender, or the conversation's own user, means the phone's owner wrote it.
-            val out = sender == null || sender == self
+            val out = sender == null || sender == self || echo?.matches(text, b.getLong("time")) == true
             a.put(JSONObject().put("text", text.take(1000)).put("time", b.getLong("time")).put("sender", if (out) "" else sender).put("out", out))
         }
         return a
@@ -299,6 +307,53 @@ class NotifListener : NotificationListenerService() {
         private var me: NotifListener? = null
         private data class ReplyTarget(val intent: PendingIntent, val inputs: Array<RemoteInput>)
         private val replies = ReplyTargets<ReplyTarget>()
+        /** The last answer sent from a computer to each chat, for a minute: its echo is not news. */
+        private val answers = ReplyTargets<Answer>(100, 60_000)
+
+        private fun lines(n: Notification): Set<String> {
+            @Suppress("DEPRECATION") val raw = n.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptySet()
+            return raw.mapNotNull { (it as? Bundle)?.let { b -> "${b.getLong("time")}|${b.getCharSequence("text")}" } }.toSet()
+        }
+
+        /** Android unbinds the listener when Alero is updated and may not bind it again by itself. */
+        fun ensure(c: Context) {
+            if (me == null && enabled(c)) try { requestRebind(ComponentName(c, NotifListener::class.java)) } catch (_: Exception) {}
+        }
+
+        private fun active(key: String) = try { me?.activeNotifications.orEmpty().firstOrNull { it.key == key } } catch (_: Exception) { null }
+
+        /** The conversation's id in its own app (what the share sheet's direct targets use), or null. */
+        fun shortcut(key: String): String? = active(key)?.notification?.shortcutId ?: synchronized(shortcuts) { shortcuts[key] }
+
+        private val shortcuts = object : LinkedHashMap<String, String>() {
+            override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>) = size > 200
+        }
+
+        private fun inputs(a: Notification.Action) = a.remoteInputs.orEmpty().toList() + a.dataOnlyRemoteInputs.orEmpty()
+
+        /** The kinds of file the chat's answer takes (most apps: none). */
+        private fun fileTypes(n: Notification): Set<String> = n.actions.orEmpty().filter { it.actionIntent != null }
+            .flatMap { a -> inputs(a).flatMap { it.allowedDataTypes.orEmpty() } }.toSet()
+
+        /** Answers the chat with a file, if its notification takes that kind of file. */
+        fun attach(key: String, uri: android.net.Uri, mime: String): Boolean {
+            val s = me ?: return false
+            val sbn = active(key) ?: return false
+            for (a in sbn.notification.actions.orEmpty()) {
+                val intent = a.actionIntent ?: continue
+                val input = inputs(a).firstOrNull { i -> i.allowedDataTypes.orEmpty().any { android.content.ClipDescription.compareMimeTypes(mime, it) } } ?: continue
+                return try {
+                    s.grantUriPermission(sbn.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val fill = Intent()
+                    RemoteInput.addDataResultToIntent(input, fill, mapOf(mime to uri))
+                    intent.send(s, 0, fill)
+                    // Long enough for the app to take its copy.
+                    s.main.postDelayed({ try { s.revokeUriPermission(sbn.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {} }, 600_000)
+                    true
+                } catch (_: Exception) { false }
+            }
+            return false
+        }
 
         fun reply(body: JSONObject): JSONObject {
             val key = body.optString("key")
@@ -321,8 +376,10 @@ class NotifListener : NotificationListenerService() {
                 val intent = Intent()
                 RemoteInput.addResultsToIntent(target.inputs, intent, results)
                 if (android.os.Build.VERSION.SDK_INT >= 28) RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT)
+                answers.put(key, Answer(text, active(key)?.notification?.let(::lines) ?: emptySet(), System.currentTimeMillis()), SystemClock.elapsedRealtime())
                 target.intent.send(service, 0, intent)
-                result.put("ok", true)
+                // The text too: a computer whose island sent it tells its window what was said.
+                result.put("ok", true).put("text", text)
             } catch (e: PendingIntent.CanceledException) {
                 // Binder refuses a too-large transaction this way too; that one is not an expired notification.
                 if (e.cause is android.os.TransactionTooLargeException) return fail("too_large")
@@ -399,4 +456,13 @@ class NotifListener : NotificationListenerService() {
             s.main.postDelayed({ s.pushMedia() }, 350)
         }
     }
+}
+
+/**
+ * An answer sent from a computer, to know its echo in the notification: a line that was not there before ([before]),
+ * with its text, stamped when it was sent or earlier (some apps give it the last received message's time). The other
+ * person writing the same a while later is not it.
+ */
+internal class Answer(private val text: String, private val before: Set<String>, private val at: Long) {
+    fun matches(line: String, time: Long) = line == text && "$time|$line" !in before && time <= at + 3000
 }

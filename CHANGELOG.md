@@ -1,5 +1,33 @@
 # Cambios
 
+## 3.0.2 (3.0.2) — 2026-11-30
+
+Fixes and a new window for sending several files. Install the Android APK and the Windows or Linux package from this version together.
+
+### Several files at once
+
+- **One mosaic** in the computer app, the phone and the island: all the files of a send in one window, with the total progress and a single Close. Files added later join it.
+- **Android:** one notification per send instead of one per file.
+
+### Messages and notifications
+
+- Conversations stay in order whatever the devices' clocks say, and the counter drops when a chat is seen, answered or read. "Mark all as read" added; "Mark as read" is always on the left.
+- Attachments to a chat, in the apps whose reply takes files (the button is hidden in the others, such as WhatsApp).
+- SMS changes reach the computer for as long as it is connected.
+- **Alero Island:** the notification of an answered, read or disconnected chat leaves the island; your own replies and unchanged reposts no longer pop. A file carried toward it no longer shows an icon taller than the bar.
+
+### Calls and connection
+
+- The call timer comes from the phone and survives a lost connection or a restart of the service. A call already going on when Alero starts is seen.
+- **Android:** Disconnect really stops the service.
+
+### App
+
+- The picture of the phone keeps its shape when the menu folds or the window is narrow.
+- The preview goes to the next and previous photo.
+- The clipboard history is kept, including copies made with the window closed.
+- Smoother Inicio and Acceso remoto, and a smoother side menu when it folds.
+
 ## 3.0.1 (3.0.1) — 2026-11-27
 
 The first stable release of Alero, published as 3.0.1: it carries everything listed under 3.0 below, plus these changes. Install the Android APK and the Windows or Linux package from this version together.

@@ -9,6 +9,7 @@ use pb_core::engine::{Event, PeerState, PeerView};
 use serde_json::Value;
 
 use super::gfx::{decode_image, Image};
+use crate::batch::Batches;
 
 #[derive(Clone, Debug, Default)]
 pub struct Info {
@@ -111,6 +112,8 @@ impl Xfer {
 #[derive(Clone)]
 pub struct Notif {
     pub key: String,
+    /// The phone it came from: its notifications leave with it.
+    pub peer: String,
     pub app: String,
     pub pkg: String,
     pub title: String,
@@ -190,6 +193,10 @@ pub enum Notice {
     Replied(bool),
     /// A paired device connected (true) or disconnected: (peer id, name, up). Debounced by `link`.
     Link(String, String, bool),
+    /// A notification left the list (answered, removed, its phone gone): its key.
+    NotifGone(String),
+    /// A group of transfers is over (nothing running, no more joining): the id that names the batch.
+    BatchDone(String),
 }
 
 #[derive(Default)]
@@ -204,10 +211,16 @@ pub struct Model {
     pub info: HashMap<String, Info>,
     pub phone: HashMap<String, PhoneSt>,
     pub calls: HashMap<String, Call>,
+    /// Calls in progress on a phone that was lost: who, since when, and when it was lost.
+    dropped: HashMap<String, (String, Instant, Instant)>,
     /// The call that just ended (taken by the island to say how long it lasted).
     pub ended: Option<Call>,
     pub offers: Vec<Offer>,
     pub xfers: Vec<Xfer>,
+    /// Transfers grouped by peer and direction: the island shows one progress for each group.
+    pub batches: Batches,
+    /// The island's clock in seconds (set every frame): batches measure their gaps with it.
+    pub now: f64,
     pub notifs: VecDeque<Notif>,
     pub clips: VecDeque<Clip>,
     pub phone_media: Option<Media>,
@@ -242,6 +255,11 @@ fn s(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").chars().filter(|c| !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')).collect()
 }
 
+/// The chat's last message is your own.
+fn own_last(b: &Value) -> bool {
+    b["messages"].as_array().and_then(|m| m.last()).is_some_and(|m| m["out"].as_bool() == Some(true))
+}
+
 fn b64(v: &Value) -> Option<Vec<u8>> {
     let t = v.as_str().filter(|t| !t.is_empty())?;
     base64::engine::general_purpose::STANDARD.decode(t).ok()
@@ -253,14 +271,36 @@ impl Model {
     }
 
     /// Drops what only made sense while the peer was there.
-    fn forget(&mut self, id: &str) {
-        self.calls.remove(id);
+    fn forget(&mut self, id: &str) -> Vec<Notice> {
+        // Losing the phone for a moment is not hanging up: if the same call is there when it returns, it goes on counting.
+        if let Some((name, since)) = self.calls.remove(id).and_then(|c| c.since.map(|t| (c.name, t))) {
+            self.dropped.insert(id.to_string(), (name, since, Instant::now()));
+        }
         self.offers.retain(|o| o.peer_id != id);
         if self.media_peer.as_deref() == Some(id) {
             self.phone_media = None;
             self.media_key.clear();
             self.media_peer = None;
         }
+        self.drop_notifs(|n| n.peer == id)
+    }
+
+    /// Takes out the notifications the test says, saying which went.
+    fn drop_notifs(&mut self, gone: impl Fn(&Notif) -> bool) -> Vec<Notice> {
+        let keys: Vec<String> = self.notifs.iter().filter(|n| gone(n)).map(|n| n.key.clone()).collect();
+        self.notifs.retain(|n| !keys.contains(&n.key));
+        keys.into_iter().map(Notice::NotifGone).collect()
+    }
+
+    /// A received file that ended while it is still the only one of its batch: another may join within the gap, so
+    /// its end is not shown until the batch closes.
+    pub fn held(&self, id: &str) -> bool {
+        self.batches.find(id).is_some_and(|b| b.incoming && b.n() == 1 && !b.closed && b.running() == 0)
+    }
+
+    /// The id that names the batch this transfer belongs to (its own when it is in none).
+    pub fn batch_key(&self, id: &str) -> String {
+        self.batches.find(id).map_or_else(|| id.to_string(), |b| b.key().to_string())
     }
 
     /// Paired phones that are connected now.
@@ -312,7 +352,12 @@ impl Model {
                     None => self.peers.push(peer.clone()),
                 }
                 if peer.state != PeerState::Connected {
-                    self.forget(&peer.id);
+                    // Files travel on connections of their own: losing the control one does not end them. Only a
+                    // disconnection on purpose does (and the engine then reports each one anyway).
+                    if peer.detail.starts_with("paused") {
+                        self.batches.abort_peer(self.now, &peer.id);
+                    }
+                    out.extend(self.forget(&peer.id));
                 }
                 out.push(Notice::Peers);
                 if was != linked(peer) {
@@ -320,9 +365,10 @@ impl Model {
                 }
             }
             Event::PeerGone { id } => {
+                self.batches.abort_peer(self.now, id);
                 let gone = self.peers.iter().find(|p| &p.id == id && linked(p)).map(|p| p.name.clone());
                 self.peers.retain(|p| &p.id != id);
-                self.forget(id);
+                out.extend(self.forget(id));
                 out.push(Notice::Peers);
                 if let Some(name) = gone {
                     out.push(Notice::Link(id.clone(), name, false));
@@ -336,11 +382,14 @@ impl Model {
                 }
                 out.push(Notice::Offer(id.clone()));
             }
-            Event::TransferStarted { id, peer_name, name, size, incoming, .. } => {
+            Event::TransferStarted { id, peer_id, peer_name, name, size, incoming } => {
                 // The offer is answered: it is a transfer now.
                 self.offers.retain(|o| &o.id != id);
                 self.xfers.retain(|x| &x.id != id);
                 self.xfers.insert(0, Xfer { id: id.clone(), name: name.clone(), peer_name: peer_name.clone(), incoming: *incoming, done: 0, total: *size, rate: 0, state: XState::Running, at: Instant::now(), path: None, thumb: None });
+                if !id.starts_with(super::pc::PC_ID) {
+                    self.batches.start(self.now, id, peer_id, peer_name, *incoming, name, *size);
+                }
                 // A burst of downloads of this computer never pushes out a running phone transfer.
                 while self.xfers.len() > 8 {
                     let at = self.xfers.iter().rposition(|x| x.state != XState::Running || x.local()).unwrap_or(self.xfers.len() - 1);
@@ -351,6 +400,7 @@ impl Model {
                 }
             }
             Event::TransferProgress { id, done, total, bytes_per_sec } => {
+                self.batches.progress(id, *done, *total, *bytes_per_sec);
                 if let Some(x) = self.xfers.iter_mut().find(|x| &x.id == id) {
                     x.done = *done;
                     x.total = *total;
@@ -359,6 +409,10 @@ impl Model {
             }
             Event::TransferFinished { id, ok, message, path, .. } => {
                 self.offers.retain(|o| &o.id != id);
+                self.batches.finish(self.now, id, *ok, message);
+                if *ok && !path.is_empty() {
+                    self.batches.set_path(id, path);
+                }
                 if let Some(x) = self.xfers.iter_mut().find(|x| &x.id == id) {
                     x.state = if *ok { XState::Done } else { XState::Failed(message.clone()) };
                     x.at = Instant::now();
@@ -376,7 +430,31 @@ impl Model {
         out
     }
 
-    fn message(&mut self, peer: &str, kind: &str, b: &Value) -> Option<Notice> {
+    fn message(&mut self, peer: &str, kind: &str, b: &Value) -> Vec<Notice> {
+        let mut out: Vec<Notice> = self.message_one(peer, kind, b).into_iter().collect();
+        out.extend(self.notif_sync(peer, kind, b));
+        out
+    }
+
+    /// The messages that take notifications out of the list (the one that puts them in is in `message_one`).
+    fn notif_sync(&mut self, peer: &str, kind: &str, b: &Value) -> Vec<Notice> {
+        let key = s(b, "key");
+        match kind {
+            // A chat that ends with your own message was answered: it is not a notification any more.
+            "pb.x.notif.posted" if own_last(b) => self.drop_notifs(|n| n.key == key),
+            "pb.x.notif.removed" => self.drop_notifs(|n| n.key == key),
+            // Whoever sent the reply (the island or the app), it was answered: it is no longer news.
+            "pb.x.notif.reply.result" if b["ok"].as_bool() == Some(true) && !key.is_empty() => self.drop_notifs(|n| n.key == key),
+            // What the phone lists on connecting is the truth: what it no longer has is gone from here too.
+            "pb.x.notif.snapshot" => {
+                let keys: Vec<String> = b["items"].as_array().map(|a| a.iter().map(|i| s(i, "key")).collect()).unwrap_or_default();
+                self.drop_notifs(|n| n.peer == peer && !keys.contains(&n.key))
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn message_one(&mut self, peer: &str, kind: &str, b: &Value) -> Option<Notice> {
         match kind {
             "pb.x.info" => {
                 let i = self.info.entry(peer.to_string()).or_default();
@@ -403,19 +481,33 @@ impl Model {
                 if b["active"].as_bool() == Some(true) {
                     let was = self.calls.get(peer).map(|c| c.ringing);
                     let ringing = b["ringing"].as_bool().unwrap_or(false);
-                    let since = if ringing { None } else { self.calls.get(peer).and_then(|c| c.since).or(Some(Instant::now())) };
+                    let name = s(b, "name");
+                    let known = self.calls.get(peer).and_then(|c| c.since).or_else(|| self.dropped.remove(peer).filter(|(n, _, at)| *n == name && at.elapsed() < Duration::from_secs(300)).map(|(_, since, _)| since));
+                    // The phone says how long it has been (the island may have met the call late); it counts on by
+                    // itself, so only a real difference moves it.
+                    let told = b["elapsed"].as_i64().filter(|e| *e >= 0).and_then(|e| Instant::now().checked_sub(Duration::from_millis(e as u64)));
+                    let since = match (ringing, known, told) {
+                        (true, ..) => None,
+                        (_, Some(k), Some(t)) if k.max(t).duration_since(k.min(t)) < Duration::from_secs(3) => Some(k),
+                        (_, _, Some(t)) => Some(t),
+                        (_, k, None) => k.or(Some(Instant::now())),
+                    };
                     let c = Call { ringing, can_answer: b["canAnswer"].as_bool().unwrap_or(false), name: s(b, "name"), text: s(b, "text"), muted: b["muted"].as_bool().unwrap_or(false), since };
                     let wake = was != Some(c.ringing);
                     self.calls.insert(peer.to_string(), c);
                     wake.then_some(Notice::Call)
                 } else {
                     // The snapshot a phone sends on connecting says "no call": that is not a call ending.
+                    self.dropped.remove(peer);
                     self.ended = self.calls.remove(peer);
                     self.ended.is_some().then_some(Notice::Call)
                 }
             }
             "pb.x.notif.posted" => {
                 let key = s(b, "key");
+                if own_last(b) {
+                    return None;
+                }
                 let pkg = s(b, "pkg");
                 if !pkg.is_empty() && !self.icons.contains_key(&pkg) {
                     if let Some(img) = b64(&b["icon"]).and_then(|d| decode_image(&d)) {
@@ -427,6 +519,7 @@ impl Model {
                 }
                 let n = Notif {
                     key: key.clone(),
+                    peer: peer.to_string(),
                     app: s(b, "app"),
                     pkg: s(b, "pkg"),
                     title: s(b, "title"),
@@ -436,22 +529,15 @@ impl Model {
                     markable: b["markable"].as_bool().unwrap_or(false),
                     avatar: b64(&b["avatar"]).and_then(|d| decode_image(&d)),
                 };
-                // A reply (from the app or the phone) re-posts the chat with your own message last, and some apps
-                // re-post unchanged: neither is news, so the list updates but the island does not pop.
-                let own = b["messages"].as_array().and_then(|m| m.last()).is_some_and(|m| m["out"].as_bool() == Some(true));
+                // Some apps re-post unchanged: not news, so the list updates but the island does not pop.
                 let same = self.notifs.iter().any(|o| o.key == key && o.title == n.title && o.text == n.text);
                 self.notifs.retain(|o| o.key != key);
                 self.notifs.push_front(n);
                 self.notifs.truncate(12);
-                (!own && !same).then_some(Notice::Notif(key))
+                (!same).then_some(Notice::Notif(key))
             }
-            // The phone's answer to a reply sent from the island.
-            "pb.x.notif.reply.result" => Some(Notice::Replied(b["ok"].as_bool().unwrap_or(false))),
-            "pb.x.notif.removed" => {
-                let key = s(b, "key");
-                self.notifs.retain(|o| o.key != key);
-                None
-            }
+            // The phone's answer to a reply sent from the island ("island-…"): the app's own answers say nothing here.
+            "pb.x.notif.reply.result" => b["request"].as_str().is_some_and(|r| r.starts_with("island-")).then(|| Notice::Replied(b["ok"].as_bool().unwrap_or(false))),
             "pb.x.clip" => {
                 let text = s(b, "text");
                 if text.is_empty() {
@@ -507,6 +593,7 @@ impl Model {
 
     /// Drops finished transfers and old notifications so the lists never grow without bound.
     pub fn tidy(&mut self, now: Instant) {
+        self.batches.tidy(self.now, 600.0);
         self.xfers.retain(|x| x.state == XState::Running || now.duration_since(x.at) < Duration::from_secs(600));
         self.notifs.retain(|n| now.duration_since(n.at) < Duration::from_secs(3600));
     }
@@ -561,6 +648,41 @@ mod tests {
         assert_eq!(m.feed(&msg("a", "pb.x.call", json!({"active":true,"ringing":false,"name":"Mamá"}))), vec![Notice::Call]);
         assert_eq!(m.feed(&msg("a", "pb.x.call", json!({"active":false}))), vec![Notice::Call]);
         assert!(m.call().is_none());
+    }
+
+    #[test]
+    fn a_calls_timer_survives_a_lost_connection_and_follows_the_phone() {
+        let secs = |m: &Model| m.call().unwrap().1.since.unwrap().elapsed().as_secs();
+        let call = |e: i64| msg("a", "pb.x.call", json!({"active":true,"ringing":false,"name":"Ana","elapsed":e}));
+        let old = || msg("a", "pb.x.call", json!({"active":true,"ringing":false,"name":"Ana"}));
+        // Met late (the service just started): the phone's count.
+        let mut m = Model::default();
+        m.feed(&Event::PeerChanged { peer: peer("a", true) });
+        m.feed(&call(95_000));
+        assert_eq!(secs(&m), 95);
+        // Lost and back, with a phone that says it and with one that does not.
+        let since = m.call().unwrap().1.since;
+        m.feed(&Event::PeerChanged { peer: peer("a", false) });
+        assert!(m.call().is_none());
+        m.feed(&Event::PeerChanged { peer: peer("a", true) });
+        m.feed(&old());
+        assert_eq!(m.call().unwrap().1.since, since);
+        // Small differences do not make it jump.
+        m.feed(&call(96_500));
+        assert_eq!(m.call().unwrap().1.since, since);
+        m.feed(&call(300_000));
+        assert_eq!(secs(&m), 300);
+        // Ringing has no timer; hanging up forgets it; another call starts at 0.
+        m.feed(&msg("a", "pb.x.call", json!({"active":false})));
+        m.feed(&msg("a", "pb.x.call", json!({"active":true,"ringing":true,"name":"Ana","elapsed":-1})));
+        assert!(m.call().unwrap().1.since.is_none());
+        m.feed(&old());
+        assert_eq!(secs(&m), 0);
+        // Someone else's call after a drop is a new one.
+        m.feed(&call(60_000));
+        m.feed(&Event::PeerChanged { peer: peer("a", false) });
+        m.feed(&msg("a", "pb.x.call", json!({"active":true,"ringing":false,"name":"Luis"})));
+        assert_eq!(secs(&m), 0);
     }
 
     #[test]
@@ -690,8 +812,8 @@ mod tests {
         assert!(m.feed(&msg("a", "pb.x.notif.posted", n(false))).is_empty());
         let mut r = n(true);
         r["text"] = json!("ok");
-        assert!(m.feed(&msg("a", "pb.x.notif.posted", r)).is_empty());
-        assert_eq!(m.notifs[0].text, "ok");
+        assert!(!m.feed(&msg("a", "pb.x.notif.posted", r)).iter().any(|x| matches!(x, Notice::Notif(_))));
+        assert!(m.notifs.is_empty(), "your own message is not a notification: the chat leaves the list");
     }
 
     #[test]
@@ -715,5 +837,118 @@ mod tests {
         assert_eq!(m.clips.len(), 2);
         assert_eq!(m.clips[0].text, "dos");
         assert_eq!(m.clips[0].from, "Phone a");
+    }
+
+    #[test]
+    fn batches_follow_the_transfer_events_and_leave_local_downloads_out() {
+        let mut m = Model::default();
+        let start = |m: &mut Model, id: &str, peer: &str| m.feed(&Event::TransferStarted { id: id.into(), peer_id: peer.into(), peer_name: "P".into(), name: id.into(), size: 10, incoming: false });
+        for i in 0..12 {
+            start(&mut m, &format!("f{i}"), "a");
+        }
+        start(&mut m, "pc:/dl/x.part", "");
+        start(&mut m, "other", "b");
+        assert_eq!(m.xfers.len(), 8, "the list is cut");
+        assert_eq!(m.batches.find("f0").unwrap().n(), 12, "the batch is not");
+        assert!(m.batches.find("pc:/dl/x.part").is_none());
+        assert_eq!(m.batch_key("f7"), "f0");
+        assert_eq!(m.batch_key("other"), "other");
+        assert_eq!(m.batch_key("unknown"), "unknown");
+        m.feed(&Event::TransferProgress { id: "f1".into(), done: 5, total: 10, bytes_per_sec: 3 });
+        assert_eq!(m.batches.find("f0").unwrap().bytes(), (5, 120));
+        m.feed(&Event::TransferFinished { id: "f1".into(), ok: false, code: String::new(), message: "x".into(), path: String::new() });
+        assert_eq!(m.batches.find("f0").unwrap().failed(), 1);
+        // A dropped control connection is not the end of files on their way; the phone being gone is.
+        m.feed(&Event::PeerChanged { peer: peer("a", false) });
+        assert_eq!(m.batches.find("f0").unwrap().running(), 11);
+        m.feed(&Event::PeerGone { id: "a".into() });
+        assert_eq!(m.batches.find("f0").unwrap().running(), 0);
+        assert_eq!(m.batches.find("other").unwrap().running(), 1);
+    }
+
+    fn gone(n: &[Notice]) -> Vec<&str> {
+        n.iter().filter_map(|n| if let Notice::NotifGone(k) = n { Some(k.as_str()) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_notification_remembers_its_phone_and_leaves_with_it() {
+        let mut m = Model::default();
+        m.feed(&msg("a", "pb.x.notif.posted", json!({"key":"k1","app":"Chat","title":"Ana","text":"hola"})));
+        m.feed(&msg("b", "pb.x.notif.posted", json!({"key":"k2","app":"Chat","title":"Bea","text":"hola"})));
+        assert_eq!(m.notifs.iter().map(|n| n.peer.as_str()).collect::<Vec<_>>(), vec!["b", "a"]);
+        m.feed(&Event::PeerChanged { peer: peer("a", true) });
+        let n = m.feed(&Event::PeerChanged { peer: peer("a", false) });
+        assert_eq!(gone(&n), vec!["k1"]);
+        assert_eq!(m.notifs.len(), 1);
+        let n = m.feed(&Event::PeerGone { id: "b".into() });
+        assert_eq!(gone(&n), vec!["k2"]);
+        assert!(m.notifs.is_empty());
+    }
+
+    #[test]
+    fn your_own_message_takes_the_chat_out_of_the_list() {
+        let mut m = Model::default();
+        let n = |out: bool, text: &str| json!({"key":"k","app":"Chat","title":"Ana","text":text,"messages":[{"text":text,"out":out}]});
+        m.feed(&msg("a", "pb.x.notif.posted", n(false, "hola")));
+        m.feed(&msg("a", "pb.x.notif.posted", n(false, "dos")));
+        assert_eq!(m.notifs.len(), 1);
+        let out = m.feed(&msg("a", "pb.x.notif.posted", n(true, "ok")));
+        assert!(m.notifs.is_empty(), "not a notification: removed, not updated");
+        assert_eq!(gone(&out), vec!["k"]);
+        assert!(!out.iter().any(|x| matches!(x, Notice::Notif(_))));
+        // Nothing to remove: nothing to say.
+        assert!(m.feed(&msg("a", "pb.x.notif.posted", n(true, "ok"))).is_empty());
+        assert_eq!(m.unread(Instant::now() - Duration::from_secs(5)), 0);
+    }
+
+    #[test]
+    fn a_successful_reply_removes_its_notification_whoever_sent_it() {
+        let mut m = Model::default();
+        for k in ["k", "j", "l"] {
+            m.feed(&msg("a", "pb.x.notif.posted", json!({"key":k,"app":"Chat","title":"Ana","text":"hola"})));
+        }
+        let island = m.feed(&msg("a", "pb.x.notif.reply.result", json!({"key":"k","ok":true,"request":"island-5"})));
+        assert_eq!(gone(&island), vec!["k"]);
+        assert!(island.contains(&Notice::Replied(true)));
+        let app = m.feed(&msg("a", "pb.x.notif.reply.result", json!({"key":"j","ok":true,"request":"17:1"})));
+        assert_eq!(gone(&app), vec!["j"]);
+        assert!(!app.iter().any(|x| matches!(x, Notice::Replied(_))), "the app's answers say nothing on the island");
+        // A failure keeps the notification; only an island's own failure is announced.
+        let bad = m.feed(&msg("a", "pb.x.notif.reply.result", json!({"key":"l","ok":false,"request":"island-6"})));
+        assert_eq!(bad, vec![Notice::Replied(false)]);
+        assert!(m.feed(&msg("a", "pb.x.notif.reply.result", json!({"key":"l","ok":false,"request":"17:2"}))).is_empty());
+        assert_eq!(m.notifs.len(), 1);
+        assert_eq!(m.unread(Instant::now() - Duration::from_secs(5)), 1);
+    }
+
+    #[test]
+    fn a_snapshot_drops_what_its_phone_no_longer_has_and_nothing_else() {
+        let mut m = Model::default();
+        for (p, k) in [("a", "k1"), ("a", "k2"), ("b", "k3")] {
+            m.feed(&msg(p, "pb.x.notif.posted", json!({"key":k,"app":"Chat","title":"T","text":"x"})));
+        }
+        let n = m.feed(&msg("a", "pb.x.notif.snapshot", json!({"items":[{"key":"k2","app":"Chat"},{"key":"new","app":"Chat"}]})));
+        assert_eq!(gone(&n), vec!["k1"]);
+        assert!(!n.iter().any(|x| matches!(x, Notice::Notif(_))), "a snapshot opens nothing");
+        let keys: Vec<&str> = m.notifs.iter().map(|n| n.key.as_str()).collect();
+        assert!(keys.contains(&"k2") && keys.contains(&"k3") && !keys.contains(&"new"), "other phones are left alone");
+        let n = m.feed(&msg("a", "pb.x.notif.snapshot", json!({})));
+        assert_eq!(gone(&n), vec!["k2"]);
+        let n = m.feed(&msg("a", "pb.x.notif.removed", json!({"key":"k3"})));
+        assert_eq!(gone(&n), vec!["k3"]);
+        assert!(m.notifs.is_empty());
+    }
+
+    #[test]
+    fn the_clipboard_history_survives_the_phone_going() {
+        let mut m = Model::default();
+        m.feed(&Event::PeerChanged { peer: peer("a", true) });
+        m.feed(&msg("a", "pb.x.clip", json!({"text":"uno"})));
+        m.feed(&Event::PeerChanged { peer: peer("a", false) });
+        assert_eq!(m.clips.len(), 1);
+        m.feed(&Event::PeerGone { id: "a".into() });
+        assert_eq!(m.clips.len(), 1);
+        m.tidy(Instant::now() + Duration::from_secs(7200));
+        assert_eq!(m.clips.len(), 1, "no timeout either");
     }
 }

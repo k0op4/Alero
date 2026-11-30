@@ -20,10 +20,12 @@ import '../l10n.dart';
 /// "Acceso remoto": view and drive a phone from this computer with scrcpy (ADR-0008), over USB or wireless
 /// debugging. The user authorises it on the phone (adb), a paired phone shows a notice with "Detener", and every
 /// session ends with its window, with "Detener" here or there, or when Alero quits.
-Future<void> openScreen(BuildContext context, Hub hub, pb.Peer phone) =>
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => PhoneControlPage(hub, phone)),
-    );
+Future<void> openScreen(BuildContext context, Hub hub, pb.Peer phone) {
+  Entrance.hush(); // the page arrives as one piece; its panels do not each arrive too
+  return Navigator.of(context).push(
+    MaterialPageRoute<void>(builder: (_) => PhoneControlPage(hub, phone)),
+  );
+}
 
 String _ipOf(pb.Peer p) {
   final i = p.addr.lastIndexOf(':');
@@ -41,8 +43,9 @@ class PhoneControlPage extends StatefulWidget {
 
 class _PhoneControlPageState extends State<PhoneControlPage> {
   final _port = TextEditingController(), _code = TextEditingController();
-  List<AdbDevice> _devices = [];
-  String? _serial;
+  // What adb said last (Inicio asks every few seconds): the page opens as it is going to stay.
+  List<AdbDevice> _devices = Scrcpy.last;
+  late String? _serial = _best(_devices);
   List<PhoneDisplay> _screens = [const PhoneDisplay(0, 'Pantalla principal')];
   int _displayId = 0;
   String _status = '';
@@ -62,6 +65,22 @@ class _PhoneControlPageState extends State<PhoneControlPage> {
     super.initState();
     if (!Scrcpy.available) return;
     PhoneSessions.instance.addListener(_changed);
+    // Starting adb stops this thread for a moment and its answer rebuilds the page: not while the page arrives.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final a = ModalRoute.of(context)?.animation;
+      if (a == null || a.isCompleted) return _begin();
+      void done(AnimationStatus s) {
+        if (s != AnimationStatus.completed) return;
+        a.removeStatusListener(done);
+        if (mounted) _begin();
+      }
+
+      a.addStatusListener(done);
+    });
+  }
+
+  void _begin() {
     _list();
     // A cable plugged in, or "Permitir" tapped on the phone, shows up within a few seconds.
     _poll = Timer.periodic(const Duration(seconds: 3), (_) => _list());
@@ -80,6 +99,22 @@ class _PhoneControlPageState extends State<PhoneControlPage> {
     if (mounted) setState(() {});
   }
 
+  /// This phone's own Wi-Fi address, else whatever is ready.
+  String? _best(List<AdbDevice> d) {
+    final ip = _ipOf(widget.phone);
+    return (d
+                .where(
+                  (x) =>
+                      x.ready && ip.isNotEmpty && x.serial.startsWith('$ip:'),
+                )
+                .firstOrNull ??
+            d.where((x) => x.ready).firstOrNull ??
+            d.firstOrNull)
+        ?.serial;
+  }
+
+  bool _probed = false;
+
   Future<void> _list() async {
     if (_listing) return;
     _listing = true;
@@ -90,23 +125,13 @@ class _PhoneControlPageState extends State<PhoneControlPage> {
       setState(() {
         _devices = d;
         if (_device == null) {
-          // Prefer this phone's own Wi-Fi address, then whatever is ready.
-          final ip = _ipOf(widget.phone);
-          _serial =
-              (d
-                          .where(
-                            (x) =>
-                                x.ready &&
-                                ip.isNotEmpty &&
-                                x.serial.startsWith('$ip:'),
-                          )
-                          .firstOrNull ??
-                      d.where((x) => x.ready).firstOrNull ??
-                      d.firstOrNull)
-                  ?.serial;
+          _serial = _best(d);
         }
       });
-      if (_serial != before) await _probe();
+      if (_serial != before || !_probed) {
+        _probed = true;
+        await _probe();
+      }
     } catch (_) {
       // adb busy or missing for a moment: the next tick tries again
     } finally {
@@ -472,6 +497,7 @@ class _PhoneControlPageState extends State<PhoneControlPage> {
                                             CrossAxisAlignment.start,
                                         children: [
                                           MotionFade(
+                                            start: true,
                                             child: Text(
                                               live
                                                   ? tr('Controlando {}', [

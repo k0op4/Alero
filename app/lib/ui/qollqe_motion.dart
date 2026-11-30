@@ -64,32 +64,45 @@ class QollqeMotion {
   );
 
   /// Qollqe card entrance: initial rows reveal with +24 px and 40 ms stagger.
-  static Widget reveal(BuildContext context, int index, Widget child) {
-    // Inside a ScrollReveal the scroll entrance already moves it; a second slide would double the motion.
-    if (calm(context) ||
-        index > 8 ||
-        ScrollReveal.inside(context)) {
-      return child;
-    }
-    final delay = (index.clamp(0, 8)) * 40;
-    return TweenAnimationBuilder<double>(
-      key: ValueKey('qollqe-reveal-$index'),
-      tween: Tween(begin: 0, end: 1),
-      duration: Duration(milliseconds: 370 + delay) * motionScale,
-      curve: const _QollqeDelayedSpring(.38),
-      builder: (_, v, c) => Opacity(
-        opacity: v.clamp(0.0, 1.0).toDouble(),
-        child: Transform.translate(offset: Offset(0, (1 - v) * 24), child: c),
-      ),
-      // Painted once: the fade and slide move a finished layer instead of repainting the card every frame.
-      child: RepaintBoundary(child: child),
-    );
-  }
+  static Widget reveal(BuildContext context, int index, Widget child) =>
+      // Inside a ScrollReveal the scroll entrance already moves it; a second slide would double the motion.
+      calm(context) || index > 8 || ScrollReveal.inside(context)
+      ? child
+      : _Reveal(index, child, key: ValueKey('qollqe-reveal-$index'));
+}
+
+class _Reveal extends StatefulWidget {
+  const _Reveal(this.index, this.child, {super.key});
+  final int index;
+  final Widget child;
+
+  @override
+  State<_Reveal> createState() => _RevealState();
+}
+
+class _RevealState extends State<_Reveal> {
+  // Decided once (as [Entrance]): part of a page that is itself arriving, or of a new layout, it just shows.
+  late final double _from = Entrance.quiet ? 1 : 0;
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(begin: _from, end: 1),
+    duration:
+        Duration(milliseconds: 370 + widget.index.clamp(0, 8) * 40) *
+        motionScale,
+    curve: const _QollqeDelayedSpring(.38),
+    builder: (_, v, c) => Opacity(
+      opacity: v.clamp(0.0, 1.0).toDouble(),
+      child: Transform.translate(offset: Offset(0, (1 - v) * 24), child: c),
+    ),
+    // Painted once: the fade and slide move a finished layer instead of repainting the card every frame.
+    child: RepaintBoundary(child: widget.child),
+  );
 }
 
 /// Fade up as it scrolls into view, every time it comes back in, not only the first time: slides 32 px from the
-/// side it enters from (below when scrolling down, above when scrolling back up), fades in over the first 55 %,
-/// and grows from 0.98. What enters in the same frame cascades 55 ms apart. It starts only once it is past
+/// side it enters from (below when scrolling down, above when scrolling back up) and fades in over the first 55 %
+/// (no scaling: text would be rasterised again at every size). What enters in the same frame cascades 55 ms apart. It starts only once it is past
 /// [topInset] (the pinned bar) and [bottomInset] (the floating navigation), where it can actually be seen.
 /// Reduced motion: shown still. Entrance and QollqeMotion.reveal inside it stay still, so nothing moves twice.
 class ScrollReveal extends StatefulWidget {
@@ -229,7 +242,7 @@ class _ScrollRevealState extends State<ScrollReveal>
           opacity: _fade.transform(t),
           child: Transform.translate(
             offset: Offset(0, (1 - v) * _distance * _dir),
-            child: Transform.scale(scale: .98 + .02 * v, child: c),
+            child: c,
           ),
         );
       },
@@ -431,8 +444,17 @@ class MotionSwitch extends StatelessWidget {
 /// Plain crossfade for covers, images and text whose content changes (key the child by its content).
 /// Usage: `MotionFade(child: Image(key: ValueKey(url)))`.
 class MotionFade extends StatelessWidget {
-  const MotionFade({super.key, required this.child, this.layoutBuilder});
+  const MotionFade({
+    super.key,
+    required this.child,
+    this.layoutBuilder,
+    this.start = false,
+  });
   final Widget child;
+
+  /// Text at the start of its line: while a longer one fades out the new one must not sit centred over it and then
+  /// jump to its place.
+  final bool start;
   final AnimatedSwitcherLayoutBuilder? layoutBuilder;
 
   @override
@@ -440,10 +462,17 @@ class MotionFade extends StatelessWidget {
     duration: QollqeMotion.micro(context, Fluent.d250),
     switchInCurve: Fluent.enter,
     switchOutCurve: Fluent.exit,
-    layoutBuilder: layoutBuilder ?? AnimatedSwitcher.defaultLayoutBuilder,
+    layoutBuilder:
+        layoutBuilder ??
+        (start ? _startLayout : AnimatedSwitcher.defaultLayoutBuilder),
     transitionBuilder: (c, a) =>
         FadeTransition(opacity: a, child: switcherChild(a, c)),
     child: child,
+  );
+
+  static Widget _startLayout(Widget? current, List<Widget> previous) => Stack(
+    alignment: AlignmentDirectional.topStart,
+    children: [...previous, ?current],
   );
 }
 

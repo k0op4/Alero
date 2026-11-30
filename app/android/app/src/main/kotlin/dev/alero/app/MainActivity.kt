@@ -61,7 +61,13 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= 31) splashScreen.setOnExitAnimationListener { it.remove() }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        engines--
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onPause() {
+        visible = false
         try { multicast.release() } catch (_: Exception) {}
         if (pendingInstall != null) leftForInstall = true
         super.onPause()
@@ -69,6 +75,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        visible = true
         try { multicast.acquire() } catch (_: Exception) {}
         if (!leftForInstall) return
         leftForInstall = false
@@ -157,6 +164,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        engines++
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pb/android")
         channel!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -578,9 +586,7 @@ class MainActivity : FlutterActivity() {
     }
 
     /** Raw provider name; Dart makes it safe for the receiver (cleanName). */
-    private fun displayName(uri: Uri): String =
-        (try { contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } } catch (_: Exception) { null })
-            ?: uri.lastPathSegment ?: "archivo"
+    private fun displayName(uri: Uri): String = ReceivedFiles.displayName(this, uri)
 
     /** Moves a received file from the app's private folder to Downloads/Alero. Returns where it went. */
     private fun publish(path: String): String {
@@ -629,49 +635,7 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
-    private fun fileIntent(path: String, id: String): Intent {
-        val saved = fileLocations.getString("id:$id", null) ?: fileLocations.getString(path, null)
-        var uri = saved?.let(Uri::parse)
-        // Older versions moved received files without remembering their content URI.
-        if (uri == null && !File(path).isFile && Build.VERSION.SDK_INT >= 29) {
-            contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Downloads._ID),
-                "${MediaStore.Downloads.RELATIVE_PATH} = ? AND ${MediaStore.Downloads.DISPLAY_NAME} = ?",
-                arrayOf("Download/Alero/", File(path).name), "${MediaStore.Downloads.DATE_ADDED} DESC")?.use {
-                if (it.moveToFirst()) uri = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, it.getLong(0))
-            }
-        }
-        if (uri == null) {
-            val file = File(path)
-            require(file.isFile && file.canRead()) { "missing file" }
-            uri = try { androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file) }
-            catch (_: IllegalArgumentException) { Uri.fromFile(file) }
-        }
-        if (uri?.scheme == "file") {
-            val source = File(uri!!.path!!)
-            val folder = File(cacheDir, "opened-files").apply { mkdirs() }
-            val cached = File(folder, source.path.hashCode().toUInt().toString(16) + "-" + source.name)
-            if (!cached.exists() || cached.length() != source.length() || cached.lastModified() != source.lastModified()) {
-                val temporary = File.createTempFile("open-", ".part", folder)
-                try {
-                    source.copyTo(temporary, overwrite = true)
-                    require(temporary.length() == source.length()) { "incomplete file" }
-                    require(temporary.renameTo(cached)) { "cache publish failed" }
-                    cached.setLastModified(source.lastModified())
-                } finally { temporary.delete() }
-            }
-            uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", cached)
-        }
-        contentResolver.openAssetFileDescriptor(uri!!, "r")?.use {
-            require(it.length != 0L) { "empty file" }
-        } ?: error("unreadable file")
-        val name = displayName(uri!!)
-        val mime = FileOpening.mime(if (File(path).extension.equals("apk", true)) path else name,
-            contentResolver.getType(uri!!), MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(name).extension.lowercase()))
-        return Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
-            .apply { clipData = ClipData.newRawUri("archivo", uri) }
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
+    private fun fileIntent(path: String, id: String): Intent = ReceivedFiles.view(this, path, id)
 
     companion object {
         /** Intent extra set by the home-screen widgets: what to open (see Hub.widgetAction). */
@@ -681,6 +645,12 @@ class MainActivity : FlutterActivity() {
         const val SHARE_ID = "alero.share.id"
         private var channel: MethodChannel? = null
         private var shared: Intent? = null
+        /** Alero is on screen (it may open another app), and its Dart side runs. */
+        @Volatile var visible = false
+            private set
+        val dart get() = engines > 0
+        // Counted: a screen that replaces another is ready before the old one is gone.
+        @Volatile private var engines = 0
         private const val PICK = 41
         private const val WALLPAPER = 42
         private const val TREE = 43

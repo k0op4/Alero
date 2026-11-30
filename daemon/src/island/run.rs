@@ -80,6 +80,8 @@ pub enum Msg {
     PcMutes(Option<bool>, Option<bool>),
     /// A received photo's preview (transfer id; None when it cannot be decoded).
     Thumb(String, Option<Image>),
+    /// A preview for a tile of a group (transfer id).
+    BatchThumb(String, Option<Image>),
     DropThumb(String, Option<Image>),
     /// Claude Code or Codex started working, went idle or closed (see `pc`).
     Agent(super::pc::Agent, super::pc::Work),
@@ -97,6 +99,10 @@ pub trait Exec {
     fn peers(&self) -> Vec<pb_core::engine::PeerView>;
     /// Carries out one command. A line of feedback, if any: (good, title, text).
     fn run(&self, cmd: Cmd, ctx: &Ctx) -> Option<(bool, String, String)>;
+    /// The file a running send reads from, to preview it (None: unknown, or it is not a plain file).
+    fn source(&self, _id: &str) -> Option<PathBuf> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -124,6 +130,18 @@ impl ThumbSlot {
 impl Drop for ThumbSlot {
     fn drop(&mut self) {
         THUMBS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The preview of a file received from the phone, about `px` wide. Photos in JPEG or PNG are decoded here (the decoder
+/// checks the header first); anything else only from what Explorer already cached, so no shell provider ever parses a
+/// received file.
+fn received_thumb(path: &std::path::Path, px: i32) -> Option<Image> {
+    let fast = matches!(path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("jpg" | "jpeg" | "png"));
+    if fast {
+        std::fs::read(path).ok().and_then(|b| super::gfx::thumbnail(&b))
+    } else {
+        crate::sys::file_thumbnail(path, px, false).and_then(|(w, h, p)| super::gfx::Image::from_rgba(w, h, p))
     }
 }
 
@@ -336,6 +354,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                 Msg::PcVolume(v) => island.set_pc_volume(v),
                 Msg::PcMutes(out, mic) => island.set_pc_mutes(out, mic),
                 Msg::Thumb(id, img) => island.set_thumb(&id, img),
+                Msg::BatchThumb(id, img) => island.set_batch_thumb(&id, img),
                 Msg::DropThumb(name, img) => island.set_drop_thumb(&name, img),
                 Msg::Agent(a, w) => island.set_agent(a, w),
                 Msg::Note(good, title, text) => island.flash(good, title, text),
@@ -600,14 +619,22 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                         };
                         let _ = std::thread::Builder::new().name("island-thumb".into()).spawn(move || {
                             let _slot = slot;
-                            let fast = matches!(path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("jpg" | "jpeg" | "png"));
-                            let img = if fast {
-                                std::fs::read(&path).ok().and_then(|b| super::gfx::thumbnail(&b))
-                            } else {
-                                // Only what Explorer already cached: no shell provider ever parses a received file.
-                                crate::sys::file_thumbnail(&path, 256, false).and_then(|(w, h, px)| super::gfx::Image::from_rgba(w, h, px))
-                            };
-                            let _ = tx.send(Msg::Thumb(id, img));
+                            let _ = tx.send(Msg::Thumb(id, received_thumb(&path, 256)));
+                        });
+                    }
+                    // A tile's preview: a file received (path known) is read as any received file is; a file being sent
+                    // is one the user chose, so the shell may render it (as for a file dropped on the island).
+                    Cmd::BatchThumb { id, path } => {
+                        let tx = tx.clone();
+                        let own = path.is_none();
+                        let (Some(path), Some(slot)) = (path.or_else(|| exec.source(&id)), ThumbSlot::take()) else {
+                            let _ = tx.send(Msg::BatchThumb(id, None));
+                            continue;
+                        };
+                        let _ = std::thread::Builder::new().name("island-tile".into()).spawn(move || {
+                            let _slot = slot;
+                            let img = if own { crate::sys::file_thumbnail(&path, 96, true).and_then(|(w, h, px)| Image::from_rgba(w, h, px)) } else { received_thumb(&path, 96) };
+                            let _ = tx.send(Msg::BatchThumb(id, img));
                         });
                     }
                     Cmd::PcSeek(ms) => {

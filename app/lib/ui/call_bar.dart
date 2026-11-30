@@ -85,6 +85,7 @@ class _Card extends StatelessWidget {
                       ),
                     ),
                     MotionFade(
+                      start: true,
                       child: Text(
                         c.ringing
                             ? 'Llamada entrante en el teléfono'

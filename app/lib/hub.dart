@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui show Image, ImmutableBuffer, ImageDescriptor;
 import 'dart:ui' show AppExitResponse, AppLifecycleState;
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:path_provider/path_provider.dart';
 
+import 'batch.dart';
+import 'chats.dart';
+import 'convo.dart';
 import 'device_image.dart';
 import 'fs_client.dart';
 import 'island_prefs.dart' show normalizeHex;
@@ -38,10 +42,13 @@ class Xfer {
 
 /// A transfer that ended in this run: what the transfer dialog shows when it is over.
 class Ended {
-  Ended(this.x, this.ok, this.error, this.picture);
+  Ended(this.x, this.ok, this.error, this.picture, {this.cancelled = false});
   final Xfer x;
-  final bool ok;
+  final bool ok, cancelled;
   final String error;
+
+  /// Where Android left a received file, once moved to Descargas.
+  String where = '';
 
   /// Android moves a received file into Descargas: a received picture is kept here to preview it.
   Uint8List? picture;
@@ -51,11 +58,56 @@ class Ended {
 class Hub extends ChangeNotifier {
   List<pb.Peer> peers = [];
   List<Xfer> active = [];
-  final ended = <Ended>[];
+
+  /// Transfers by group, newest last: the open ones and a few that ended.
+  final batches = <Batch>[];
+
+  /// Small pictures of the photos being sent or received, by transfer id, for the window that shows them.
+  final thumbs = <String, ui.Image>{};
+
+  Future<void> _thumb(String id, String name, String path) async {
+    if (path.isEmpty ||
+        !RegExp(
+          r'\.(jpe?g|png|gif|webp|bmp)$',
+          caseSensitive: false,
+        ).hasMatch(name)) {
+      return;
+    }
+    try {
+      final buffer = await ui.ImmutableBuffer.fromFilePath(path);
+      final d = await ui.ImageDescriptor.encoded(buffer);
+      // The short side fills a tile.
+      final tall = d.height > d.width;
+      final codec = await d.instantiateCodec(
+        targetWidth: tall ? 240 : null,
+        targetHeight: tall ? null : 240,
+      );
+      thumbs[id] = (await codec.getNextFrame()).image;
+      codec.dispose();
+      d.dispose();
+      buffer.dispose();
+      while (thumbs.length > 120) {
+        thumbs.remove(thumbs.keys.first);
+      }
+      notifyListeners();
+    } catch (_) {
+      // not a picture this device can read: its type's tile shows
+    }
+  }
+  final _batchTimers = <Batch, Timer>{};
   List<pb.HistoryItem> history = [];
   List<String> diagnostics = [];
   pb.Event_PairRequest? pairPrompt;
-  pb.Event_TransferOffer? offer;
+
+  /// Files waiting for the user's yes, oldest first. Several files sent at once ask once.
+  final offers = <pb.Event_TransferOffer>[];
+  pb.Event_TransferOffer? get offer => offers.firstOrNull;
+
+  /// The ones the question on screen is about: every file waiting from the same device.
+  List<pb.Event_TransferOffer> get offerGroup => [
+    for (final o in offers)
+      if (o.peerId == offer?.peerId) o,
+  ];
   String myId = '', name = '', downloads = '', startError = '';
   bool autoAccept = true;
   bool checkUpdates = true;
@@ -63,24 +115,91 @@ class Hub extends ChangeNotifier {
   // Network diagnostics are needed by the QR screen, not by Android's
   // background transfer/notification service.
   bool _uiVisible = true;
+
+  /// The window (or the app) can be seen: what it shows counts as looked at.
+  bool get uiVisible => _uiVisible;
   AppLifecycleListener? _uiLifecycle;
 
   /// What paired devices report about themselves (`pb.x.*`), by peer id.
   final info = <String, PeerInfo>{};
   final notifs = <String, List<PhoneNotif>>{};
+
+  /// Messaging apps' conversations by phone, kept while Alero is open (see [Chats]).
+  final _chats = <String, Chats>{};
+  Chats chats(String peerId) => _chats[peerId] ??= Chats();
+
+  /// Notifications worth listing on the computer: a chat whose last message is the user's own answer is done,
+  /// though it stays on the phone so it can still be answered from Mensajes.
+  List<PhoneNotif> freshNotifs(String peerId) => [
+    for (final n in notifs[peerId] ?? const <PhoneNotif>[])
+      if (!(n.chat && (_chats[peerId]?[n.key]?.answered ?? false))) n,
+  ];
+
+  /// Conversations in Mensajes with something unseen, on the connected phone.
+  int get unreadConvos {
+    final id = connectedPhone?.id;
+    if (id == null) return 0;
+    return Convo.inbox(this, id).where((c) => c.unread).length;
+  }
+
+  /// SMS threads looked at here: thread id -> date of its last message then. Alero cannot mark them read on the
+  /// phone (only its SMS app can), so it remembers.
+  final _smsSeen = <String, Map<String, int>>{};
+  bool smsSeen(String peerId, SmsThread t) =>
+      (_smsSeen[peerId]?['${t.id}'] ?? 0) >= t.date.millisecondsSinceEpoch;
+
+  /// The first time a phone's SMS are seen here, what was already there is not news: some phones keep years of unread
+  /// messages (banks, operators), and a counter that starts at 19 says nothing.
+  void smsListed(String peerId) {
+    if (_smsSeen.containsKey(peerId)) return;
+    _smsSeen[peerId] = {};
+    final day = DateTime.now().subtract(const Duration(days: 1));
+    _seenSms(peerId, sms.threads.where((t) => t.date.isBefore(day)));
+  }
+
+  void _seenSms(String peerId, Iterable<SmsThread> threads) {
+    final m = _smsSeen[peerId] ??= {};
+    for (final t in threads) {
+      m['${t.id}'] = t.date.millisecondsSinceEpoch;
+    }
+    while (m.length > 300) {
+      m.remove(m.keys.first);
+    }
+    saveSettings();
+  }
+
+  /// «Marcar todo como leído», here only: Alero cannot change the phone's own messages.
+  void seenAllConvos(String peerId) {
+    for (final c in chats(peerId).all) {
+      c.seen();
+    }
+    if (sms.peerId == peerId) {
+      _seenSms(peerId, sms.threads.where((t) => !t.read));
+    }
+    notifyListeners();
+  }
+
+  void seenConvo(String peerId, {Chat? chat, SmsThread? thread}) {
+    chat?.seen();
+    // Not now: this is called from listeners of this very hub.
+    scheduleMicrotask(notifyListeners);
+    if (thread != null && !thread.read && !smsSeen(peerId, thread)) {
+      _seenSms(peerId, [thread]);
+    }
+  }
   final _replies = <String, (String, String, Completer<void>)>{};
   int _replyId = 0;
   bool setupDone = false;
 
   void finishSetup() {
     setupDone = true;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void reopenSetup() {
     setupDone = false;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
@@ -299,6 +418,14 @@ class Hub extends ChangeNotifier {
     homeOrder = (s['homeOrder'] as List? ?? []).whereType<String>().toList();
     homeHidden = (s['homeHidden'] as List? ?? []).whereType<String>().toSet();
     activePeerId = s['activePeer'] as String? ?? '';
+    (s['smsSeen'] as Map?)?.forEach((peer, seen) {
+      if (seen is! Map) return;
+      _smsSeen['$peer'] = {
+        for (final e in seen.entries)
+          if (e.value is int) '${e.key}': e.value as int,
+      };
+    });
+    clips.addAll(await loadClips(data.path));
     controlOrder = (s['controlOrder'] as List? ?? [])
         .whereType<String>()
         .toList();
@@ -340,9 +467,14 @@ class Hub extends ChangeNotifier {
     } else {
       // The computer: a window minimised or hidden in the tray shows nothing, so it asks for nothing.
       _uiLifecycle = AppLifecycleListener(
-        onStateChange: (state) => _uiVisible =
-            state == AppLifecycleState.resumed ||
-            state == AppLifecycleState.inactive,
+        onStateChange: (state) {
+          final visible =
+              state == AppLifecycleState.resumed ||
+              state == AppLifecycleState.inactive;
+          if (visible == _uiVisible) return;
+          _uiVisible = visible;
+          if (visible) notifyListeners();
+        },
       );
     }
     // Only the visible QR/diagnostics UI needs address polling. The native
@@ -444,7 +576,8 @@ class Hub extends ChangeNotifier {
     }
   }
 
-  void _saveSettings() {
+  @protected
+  void saveSettings() {
     _settings.parent.createSync(recursive: true);
     _settings.writeAsStringSync(
       jsonEncode({
@@ -464,6 +597,7 @@ class Hub extends ChangeNotifier {
         'homeOrder': homeOrder,
         'homeHidden': homeHidden.toList(),
         'activePeer': activePeerId,
+        'smsSeen': _smsSeen,
         'controlOrder': controlOrder,
         'controlHidden': controlHidden.toList(),
         'controlSpans': controlSpans,
@@ -504,14 +638,21 @@ class Hub extends ChangeNotifier {
       case pb.Event_PeerChanged(:final peer):
         final was = peers.where((p) => p.id == peer.id).firstOrNull;
         peers = _sorted([...peers.where((p) => p.id != peer.id), peer]);
-        if (_online(peer) && (was == null || !_online(was))) _hello(peer.id);
+        if (_online(peer) && (was == null || !_online(was))) {
+          _hello(peer.id);
+          // Whatever changed while it was away was not announced.
+          sms.stale(peer.id);
+          _syncSms();
+        }
         if (!_online(peer)) {
+          offers.removeWhere((o) => o.peerId == peer.id);
           media.remove(peer.id);
           calls.remove(peer.id);
           phoneState.remove(peer.id);
           _failReplies(peer.id, tx('El teléfono está sin conexión.'));
         }
       case pb.Event_PeerGone(:final id):
+        offers.removeWhere((o) => o.peerId == id);
         media.remove(id);
         calls.remove(id);
         _failReplies(id, tx('El teléfono está sin conexión.'));
@@ -558,21 +699,26 @@ class Hub extends ChangeNotifier {
         pb.respondTransfer(id: e.id, accept: true);
         return;
       case pb.Event_TransferOffer():
-        offer = e;
-        Native.alert(
-          tx('Archivo entrante'),
-          tr('{} quiere enviarte {}', [e.peerName, e.name]),
-        );
+        offers
+          ..removeWhere((o) => o.id == e.id)
+          ..add(e);
+        // Android: the service already posted its notification, with the answer buttons (TransferNotices).
+        if (!Platform.isAndroid && offers.length == 1) {
+          Native.alert(
+            tx('Archivo entrante'),
+            tr('{} quiere enviarte {}', [e.peerName, e.name]),
+          );
+        }
       case pb.Event_TransferStarted():
-        if (offer?.id == e.id) offer = null;
-        active = [
-          ...active,
-          Xfer(e.id, e.peerName, e.name, e.size.toInt(), e.incoming)
-            ..peerId = e.peerId
-            ..quiet =
-                _expected.containsKey((e.peerId, e.name)) ||
-                (shotWanted != null && e.name.startsWith('Captura-PC-')),
-        ];
+        offers.removeWhere((o) => o.id == e.id);
+        final x = Xfer(e.id, e.peerName, e.name, e.size.toInt(), e.incoming)
+          ..peerId = e.peerId
+          ..quiet = e.incoming
+              ? _expected.containsKey((e.peerId, e.name)) ||
+                    (shotWanted != null && e.name.startsWith('Captura-PC-'))
+              : _attaching == e.peerId || _attached.contains(e.id);
+        active = [...active, x];
+        _join(x);
       case pb.Event_TransferProgress():
         for (final x in active.where((x) => x.id == e.id)) {
           x.done = e.done.toInt();
@@ -601,15 +747,138 @@ class Hub extends ChangeNotifier {
     notifyListeners();
   }
 
+  // --- batches -----------------------------------------------------------------------------------------
+
+  /// Shows a batch's dialog (set by the shell): called once, when a batch that deserves one opens.
+  void Function(Batch b)? onBatch;
+
+  /// How long an idle batch waits for another file before it is over. A sender starts all of its files at once;
+  /// a receiver learns of them one by one.
+  static Duration batchGap(Batch b) =>
+      Duration(milliseconds: b.incoming ? 1500 : 400);
+
+  Batch _openBatch(
+    String peerId,
+    String peerName, {
+    required bool incoming,
+    bool quiet = false,
+    int expected = 0,
+  }) {
+    final open = batches
+        .where(
+          (b) =>
+              !b.closed &&
+              b.peerId == peerId &&
+              b.incoming == incoming &&
+              b.quiet == quiet,
+        )
+        .firstOrNull;
+    if (open != null) {
+      _batchTimers.remove(open)?.cancel();
+      // What is already there plus what is coming now.
+      if (expected > 0) open.expected = open.total + expected;
+      return open;
+    }
+    final b = Batch(
+      peerId,
+      peerName,
+      incoming: incoming,
+      quiet: quiet,
+      expected: expected,
+    );
+    while (batches.length > 8 && batches.any((o) => o.closed)) {
+      batches.remove(batches.firstWhere((o) => o.closed));
+    }
+    batches.add(b);
+    return b;
+  }
+
+  void _join(Xfer x) {
+    final b = _openBatch(
+      x.peerId,
+      x.peerName,
+      incoming: x.incoming,
+      quiet: x.quiet,
+    );
+    final first = b.files.isEmpty;
+    b
+      ..peerName = x.peerName
+      ..files[x.id] = x;
+    // A send shows its dialog when it is confirmed; one nobody asked for (a widget, a retry) has none.
+    if (first && x.incoming && !x.quiet) onBatch?.call(b);
+  }
+
+  /// A file of [b] ended, or never started: is that all of it?
+  void _left(Batch b) {
+    if (b.closed || !b.idle) return;
+    _batchTimers.remove(b)?.cancel();
+    // The sender knows how many there are; anything else waits a moment for a next one.
+    if (b.expected > 0 && !b.incoming) return _closeBatch(b);
+    _batchTimers[b] = Timer(batchGap(b), () => _closeBatch(b));
+  }
+
+  void _closeBatch(Batch b) {
+    _batchTimers.remove(b)?.cancel();
+    if (b.closed) return;
+    b.closed = true;
+    final done = b.ended.values.toList();
+    final ok = done.where((d) => d.ok).toList();
+    if (done.length == 1) {
+      final d = done.single, n = d.x.name;
+      messages.add(
+        d.ok
+            ? b.quiet && b.incoming
+                  ? tr('Descargado: {}', [n])
+                  : b.incoming
+                  ? tr('Recibido: {} ({})', [
+                      n,
+                      d.where.isEmpty ? downloads : d.where,
+                    ])
+                  : tr('Enviado: {}', [n])
+            : d.cancelled
+            ? tr('Cancelado: {}', [n])
+            : tr('Falló {}: {}', [n, d.error]),
+      );
+    } else if (done.isNotEmpty) {
+      messages.add(
+        ok.length == done.length
+            ? b.incoming
+                  ? tr('{} archivos recibidos ({})', [ok.length, downloads])
+                  : tr('{} archivos enviados', [ok.length])
+            : done.every((d) => d.cancelled)
+            ? tr('{} archivos cancelados', [done.length])
+            : tr('{} de {} archivos completados', [ok.length, done.length]),
+      );
+    }
+    // Android: TransferNotices tells it, once per batch.
+    if (b.incoming && ok.isNotEmpty && !b.quiet && !Platform.isAndroid) {
+      Native.alert(
+        tx('Archivo recibido'),
+        ok.length == 1 ? ok.first.x.name : tr('{} archivos', [ok.length]),
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> cancelBatch(Batch b) async {
+    for (final x in b.running.toList()) {
+      await cancel(x.id);
+    }
+  }
+
   Future<void> _finished(pb.Event_TransferFinished e) async {
+    offers.removeWhere((o) => o.id == e.id);
     final x = active.where((x) => x.id == e.id).firstOrNull;
     active = active.where((x) => x.id != e.id).toList();
     final fd = _fds.remove(e.id);
     if (fd != null) Native.closeFd(fd);
     // Recorded before the first await: the dialog sees the end in the same notification that drops it from `active`.
-    if (x != null && !x.quiet) {
+    Ended? end;
+    final batch = batches.where((b) => b.files.containsKey(e.id)).lastOrNull;
+    if (x != null && batch != null) {
       Uint8List? picture;
       if (e.ok &&
+          !x.quiet &&
           x.incoming &&
           Platform.isAndroid &&
           e.path.isNotEmpty &&
@@ -624,69 +893,61 @@ class Hub extends ChangeNotifier {
           // no preview; the file is still saved
         }
       }
-      for (final o in ended) {
-        o.picture = null; // one preview in memory at a time
+      for (final b in batches) {
+        for (final o in b.ended.values) {
+          o.picture = null; // one preview in memory at a time
+        }
       }
-      ended.add(
-        Ended(
-          x,
-          e.ok,
-          e.ok
-              ? ''
-              : e.code == 'CANCELLED'
-              ? tx('Cancelado')
-              : explain(e.code, e.message),
-          picture,
-        ),
+      final cancelled = e.code == 'CANCELLED';
+      end = Ended(
+        x,
+        e.ok,
+        e.ok
+            ? ''
+            : cancelled
+            ? tx('Cancelado')
+            : explain(e.code, e.message),
+        picture,
+        cancelled: cancelled,
       );
-      if (ended.length > 40) ended.removeAt(0);
+      batch.ended[e.id] = end;
+      _left(batch);
     }
-    var where = '';
     // A screenshot we asked for: read it before the platform moves it to Downloads, so it can be shown at once.
-    Shot? arrived;
     if (e.ok &&
         x?.incoming == true &&
         e.path.isNotEmpty &&
         (x?.name ?? '').startsWith('Captura-PC-')) {
       try {
-        arrived = Shot(File(e.path).readAsBytesSync(), x!.name, x.peerName);
+        shot = Shot(File(e.path).readAsBytesSync(), x!.name, x.peerName);
+        shotWanted = null;
       } catch (_) {
         // unreadable: it is still saved, only the preview is missing
       }
     }
     if (e.ok && x?.incoming == true && e.path.isNotEmpty) {
-      where = await Native.publish(e.path);
+      // Before Android moves it. Only for a group: a lone picture has its own, bigger preview.
+      if (end != null && !x!.quiet && (batch?.total ?? 0) > 1) {
+        await _thumb(x.id, x.name, e.path);
+      }
+      final where = await Native.publish(e.path);
+      end?.where = where;
     }
-    final n = x?.name ?? 'archivo';
-    messages.add(switch (e) {
-      _ when e.ok && x?.incoming == true =>
-        tr('Recibido: {} ({})', [n, where.isEmpty ? downloads : where]),
-      _ when e.ok => tr('Enviado: {}', [n]),
-      _ when e.code == 'CANCELLED' => tr('Cancelado: {}', [n]),
-      _ => tr('Falló {}: {}', [n, explain(e.code, e.message)]),
-    });
     final want = x != null && e.ok && x.incoming
         ? _expected.remove((x.peerId, x.name))
         : null;
     if (want != null) {
-      messages.add(tr('Descargado: {}', [x!.name]));
       if (want.$1 && e.path.isNotEmpty) {
         try {
           await Native.openFile(e.path);
         } on PlatformException catch (e) {
-          messages.add(e.message ?? tr('No se pudo abrir {}.', [x.name]));
+          messages.add(e.message ?? tr('No se pudo abrir {}.', [x!.name]));
         } catch (_) {
-          messages.add(tr('No se pudo abrir {}.', [x.name]));
+          messages.add(tr('No se pudo abrir {}.', [x!.name]));
         }
       }
     } else if (!e.ok && x != null) {
       _expected.remove((x.peerId, x.name));
-    }
-    if (arrived != null) {
-      shot = arrived;
-      shotWanted = null;
-    } else if (e.ok && x?.incoming == true) {
-      Native.alert(tx('Archivo recibido'), n);
     }
     await refresh();
   }
@@ -710,9 +971,19 @@ class Hub extends ChangeNotifier {
     String peerId,
     String kind,
     Map<String, Object?> body,
-  ) => _run(
-    () => pb.sendMessage(peerId: peerId, kind: kind, body: jsonEncode(body)),
-  );
+  ) async {
+    try {
+      await engineMessage(peerId, kind, jsonEncode(body));
+    } catch (e) {
+      // To a device that is gone, most messages are the app's own (a panel that closes, a request on connecting):
+      // the screen already says it is offline.
+      if (peers.any((p) => p.id == peerId && _online(p))) messages.add(es('$e'));
+    }
+  }
+
+  @protected
+  Future<void> engineMessage(String peerId, String kind, String body) =>
+      pb.sendMessage(peerId: peerId, kind: kind, body: body);
 
   /// adb serial -> paired phone it belongs to, for the sessions that phone was told about.
   final _controlled = <String, String>{};
@@ -815,6 +1086,7 @@ class Hub extends ChangeNotifier {
       case 'pb.x.info':
         info[peerId] = PeerInfo(b);
         _resolveLook(peerId, info[peerId]!);
+        _syncSms();
       case 'pb.x.power':
         final cur = info[peerId];
         if (cur != null) info[peerId] = cur.withPower(b);
@@ -869,6 +1141,11 @@ class Hub extends ChangeNotifier {
         return;
       case 'pb.x.pcmedia.state':
         media[peerId] = MediaState(b);
+      case 'pb.x.chat.attach.result':
+        attachResult['${b['id']}'] = '${b['how']}';
+        while (attachResult.length > 100) {
+          attachResult.remove(attachResult.keys.first);
+        }
       case 'pb.x.notif.reply.result':
         onNotifReplyResult(peerId, b);
         return;
@@ -877,13 +1154,16 @@ class Hub extends ChangeNotifier {
           for (final n in (b['items'] as List? ?? []))
             if (n is Map) _notif(n),
         ];
+        chats(peerId).snapshot(notifs[peerId]!);
       case 'pb.x.notif.posted':
         final n = _notif(b);
         notifs[peerId] = [
           n,
           ...?notifs[peerId]?.where((o) => o.key != n.key),
         ].take(100).toList();
+        chats(peerId).post(n);
       case 'pb.x.notif.removed':
+        chats(peerId).gone('${b['key']}');
         _failReplies(
           peerId,
           tx('La notificación ya no está disponible.'),
@@ -923,9 +1203,81 @@ class Hub extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Asks the connected phone for its SMS as soon as it shares them: the Mensajes counter needs them too.
+  void _syncSms() {
+    if (Platform.isAndroid) return;
+    final p = connectedPhone;
+    if (p != null && info[p.id]?.sms == true) sms.start(p.id);
+  }
+
+  // --- clipboard history --------------------------------------------------------------------------------
+
+  static const _clipsMax = 30;
+  File? _clipsFile;
+
+  /// The history outlives the window and the phone's process (Android ends it soon after a disconnection).
+  @visibleForTesting
+  Future<List<ClipItem>> loadClips(String dir) async {
+    final file = _clipsFile = File('$dir/clips.json');
+    List<ClipItem> read(File f) {
+      try {
+        return [
+          for (final c in jsonDecode(f.readAsStringSync()) as List)
+            if (c is Map) ?ClipItem.from(c),
+        ];
+      } catch (_) {
+        return []; // none yet, or damaged
+      }
+    }
+
+    // Copies that arrived while no window was open (the service wrote them down).
+    final missed = File('$dir/clips-missed.json');
+    final late = read(missed);
+    final any = late.isNotEmpty;
+    final kept = read(file);
+    // A copy both sides wrote down (the window was just opening or closing) is one.
+    late.removeWhere(
+      (l) => kept.any(
+        (k) =>
+            k.text == l.text &&
+            k.time.difference(l.time).inSeconds.abs() < 10,
+      ),
+    );
+    final all = [...late, ...kept]..sort((a, b) => b.time.compareTo(a.time));
+    if (any) {
+      try {
+        missed.deleteSync();
+      } catch (_) {
+        // read again next time
+      }
+    }
+    final out = all.take(_clipsMax).toList();
+    if (any) _saveClips(out);
+    return out;
+  }
+
+  void _saveClips(List<ClipItem> list) {
+    final f = _clipsFile;
+    if (f == null) return;
+    try {
+      final tmp = File('${f.path}.tmp');
+      tmp.writeAsStringSync(jsonEncode([for (final c in list) c.toJson()]));
+      tmp.renameSync(f.path);
+    } catch (_) {
+      // kept in memory only
+    }
+  }
+
   void _clip(ClipItem c) {
     clips.insert(0, c);
-    if (clips.length > 30) clips.removeLast();
+    if (clips.length > _clipsMax) clips.removeLast();
+    _saveClips(clips);
+  }
+
+  void clearClips() {
+    clips.clear();
+    _saveClips(clips);
+    notifyListeners();
   }
 
   Future<void> requestInfo(String peerId) =>
@@ -939,6 +1291,9 @@ class Hub extends ChangeNotifier {
   }
 
   Future<void> sendText(String peerId, String text) async {
+    if (!peers.any((p) => p.id == peerId && _online(p))) {
+      return messages.add(es('that device is disconnected: connect it first'));
+    }
     await _send(peerId, 'pb.x.clip', {
       'text': text.length > 60000 ? text.substring(0, 60000) : text,
     });
@@ -1022,6 +1377,8 @@ class Hub extends ChangeNotifier {
         }),
       );
       await waiting;
+      chats(peerId)[key]?.reply(text);
+      notifyListeners();
     } finally {
       _replies.remove(request);
     }
@@ -1029,6 +1386,11 @@ class Hub extends ChangeNotifier {
 
   void onNotifReplyResult(String peerId, Map<String, dynamic> b) {
     final pending = _replies[b['request']];
+    // Answered from Alero Island: the conversation here learns it too.
+    if (pending == null && b['ok'] == true && b['text'] is String) {
+      chats(peerId)['${b['key']}']?.reply(b['text'] as String);
+      return notifyListeners();
+    }
     if (pending == null ||
         pending.$1 != peerId ||
         pending.$2 != b['key'] ||
@@ -1062,6 +1424,7 @@ class Hub extends ChangeNotifier {
 
   Future<void> dismissNotif(String peerId, String key) async {
     notifs[peerId] = [...?notifs[peerId]?.where((n) => n.key != key)];
+    chats(peerId).gone(key);
     notifyListeners();
     await _send(peerId, 'pb.x.notif.dismiss', {'key': key});
   }
@@ -1069,11 +1432,11 @@ class Hub extends ChangeNotifier {
   /// `read`, `mute` (the conversation, through the app) or `muteApp` (this app stops reaching computers).
   Future<void> notifAction(String peerId, PhoneNotif n, String action) async {
     if (action != 'mute') {
-      notifs[peerId] = [
-        ...?notifs[peerId]?.where(
-          (x) => action == 'muteApp' ? x.pkg != n.pkg : x.key != n.key,
-        ),
-      ];
+      bool off(PhoneNotif x) =>
+          action == 'muteApp' ? x.pkg == n.pkg : x.key == n.key;
+      final before = notifs[peerId] ?? const <PhoneNotif>[];
+      before.where(off).forEach((x) => chats(peerId).gone(x.key));
+      notifs[peerId] = [...before.where((x) => !off(x))];
       notifyListeners();
     }
     await _send(peerId, 'pb.x.notif.action', {'key': n.key, 'action': action});
@@ -1261,69 +1624,69 @@ class Hub extends ChangeNotifier {
 
   void setAmoled(bool on) {
     amoled.value = on;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setColorStyle(String style) {
     colorStyle.value = style == 'expressive' ? 'expressive' : 'alero';
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setColorSeed(String seed) {
     colorSeed.value = seed;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setBgColor(String color) {
     bgColor.value = color;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setAccentColor(String color) {
     accentColor.value = color;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setControlSpan(String label, int span) {
     span <= 1 ? controlSpans.remove(label) : controlSpans[label] = span;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setControls(List<String> order, Set<String> hidden) {
     controlOrder = order;
     controlHidden = hidden;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setHome(List<String> order, Set<String> hidden) {
     homeOrder = order;
     homeHidden = hidden;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void selectPeer(String id) {
     activePeerId = id;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setTileSize(String size) {
     tileSize.value = size;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setTheme(String t) {
     themeMode.value = t;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
@@ -1351,7 +1714,7 @@ class Hub extends ChangeNotifier {
   void setLanguage(String lang) {
     L10n.instance.set(lang);
     _languageChanged();
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
@@ -1445,12 +1808,14 @@ class Hub extends ChangeNotifier {
     await _run(() => pb.respondPair(peerId: p.peerId, accept: accept));
   }
 
+  /// Answers the question on screen, which is about every file waiting from that device.
   Future<void> answerOffer(bool accept) async {
-    final o = offer;
-    if (o == null) return;
-    offer = null;
+    final group = offerGroup;
+    offers.removeWhere(group.contains);
     notifyListeners();
-    await _run(() => pb.respondTransfer(id: o.id, accept: accept));
+    for (final o in group) {
+      await _run(() => pb.respondTransfer(id: o.id, accept: accept));
+    }
   }
 
   Future<void> forget(String peerId) => _run(() async {
@@ -1514,6 +1879,10 @@ class Hub extends ChangeNotifier {
     }
   }
 
+  /// The phone a chat's attachment is being handed to the engine for: those transfers have their own status line.
+  String? _attaching;
+  final _attached = <String>{};
+
   /// Set by the shell: shows the files before they go (name, size, thumbnail). False cancels the send.
   Future<bool> Function(List<Picked> files, String to)? confirmSend;
 
@@ -1571,46 +1940,115 @@ class Hub extends ChangeNotifier {
       }
       return false;
     }
+    return await _sendAll(
+          peerId,
+          to,
+          files,
+          onOpen: onBatch,
+        ) !=
+        null;
+  }
+
+  @protected
+  Future<String> engineSend(String peerId, String path, String? name) =>
+      pb.sendFile(peerId: peerId, path: path, displayName: name);
+
+  Future<Batch?> _sendAll(
+    String peerId,
+    String to,
+    List<Picked> files, {
+    bool quiet = false,
+    void Function(Batch)? onOpen,
+    void Function(String id)? onId,
+  }) async {
+    final batch = _openBatch(
+      peerId,
+      to,
+      incoming: false,
+      quiet: quiet,
+      expected: files.length,
+    );
+    onOpen?.call(batch);
+    notifyListeners();
     var started = false;
     for (final f in files) {
+      if (quiet) _attaching = peerId;
       try {
-        final id = await pb.sendFile(
-          peerId: peerId,
-          path: f.path,
-          displayName: f.name,
-        );
+        final id = await engineSend(peerId, f.path, f.name);
         started = true;
+        // Its first event can be read before or after this answer: it comes by another way.
+        if (quiet) _attached.add(id);
+        onId?.call(id);
+        if (!quiet && files.length > 1) {
+          final name =
+              f.name ?? f.path.replaceAll(r'\', '/').split('/').last;
+          unawaited(
+            _thumb(id, name, f.fd != null ? '/proc/self/fd/${f.fd}' : f.path),
+          );
+        }
         if (f.fd != null) {
           _fds[id] = f.fd!;
           await Native.rememberFile(id, f.fd!);
         }
       } catch (e) {
         if (f.fd != null) Native.closeFd(f.fd!);
+        batch.expected--;
         messages.add(tr('No se pudo enviar: {}', [es('$e')]));
+        _left(batch);
+      } finally {
+        _attaching = null;
       }
     }
-    return started;
+    return started ? batch : null;
   }
+
+  /// Answers a conversation of the phone with files, in those apps whose notification takes them ([PhoneNotif.files]).
+  /// If it went away meanwhile the phone opens the chat with the file ready to send. `pb.x.chat.attach.result` says
+  /// which ([attachResult]).
+  Future<Batch?> attach(String peerId, String title, PhoneNotif chat) async {
+    final files = expandFolders(await Native.pickFiles());
+    if (files.isEmpty) return null;
+    if (files.any((f) => !chat.takes(f.name ?? f.path))) {
+      messages.add(tr('{} no acepta ese tipo de archivo.', [chat.app]));
+      return null;
+    }
+    if (confirmSend != null && !await confirmSend!(files, title)) return null;
+    return _sendAll(
+      peerId,
+      title,
+      files,
+      quiet: true,
+      onId: (id) => sendMessage(peerId, 'pb.x.chat.attach', {
+        'key': chat.key,
+        'pkg': chat.pkg,
+        'id': id,
+        'title': title,
+      }),
+    );
+  }
+
+  /// What the phone did with an attachment, by its transfer id: `sent`, `opened`, `notice` or `failed`.
+  final attachResult = <String, String>{};
 
   Future<void> setName(String n) async {
     final clean = n.trim();
     if (clean.isEmpty) return;
     name = clean.length > 64 ? clean.substring(0, 64) : clean;
     await _run(() => pb.setName(name: name));
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   void setCheckUpdates(bool on) {
     checkUpdates = on;
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
   Future<void> setAutoAccept(bool on) async {
     autoAccept = on;
     await _run(() => pb.setAutoAccept(on_: on));
-    _saveSettings();
+    saveSettings();
     notifyListeners();
   }
 
@@ -1619,6 +2057,9 @@ class Hub extends ChangeNotifier {
     // Release the Android lifecycle observer when the Hub is disposed.
     // Keeping the reference is intentional; it handles UI-only polling.
     _uiLifecycle?.dispose();
+    for (final t in _batchTimers.values) {
+      t.cancel();
+    }
     super.dispose();
   }
 
