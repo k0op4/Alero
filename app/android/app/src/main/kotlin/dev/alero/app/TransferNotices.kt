@@ -23,7 +23,8 @@ import org.json.JSONObject
  */
 object TransferNotices {
     private const val CHANNEL = "transfers"
-    private const val ALERT = "alerts" // Notifier's channel: an offer and a finished file deserve a sound
+    private const val ALERT = "alerts" // Notifier's channel: an offer deserves a sound
+    private const val RESULT = "results" // a finished file has its own (Cues), so its notice makes none
     private var ctx: Context? = null
     /** Not the main thread: the result's notice decodes a thumbnail. */
     private val worker by lazy { Handler(HandlerThread("alero-notices").apply { start() }.looper) }
@@ -33,13 +34,22 @@ object TransferNotices {
     private val offers = LinkedHashMap<String, Pair<JSONObject, Long>>()
     /** A receiver learns of the files one by one: how long an idle batch waits for another. */
     private const val GAP_MS = 1500L
+    /** The cue does not wait that long: it would come well after the file is seen to be there. */
+    private const val CUE_MS = 400L
     private const val OFFER_MS = 120_000L // the engine drops an unanswered offer after two minutes
 
     fun init(c: Context) {
         if (ctx != null) return
         ctx = c.applicationContext
         Notifier.init(c)
-        c.getSystemService(NotificationManager::class.java).createNotificationChannel(
+        Cues.init(c)
+        nm(c).createNotificationChannel(
+            NotificationChannel(RESULT, Tr.t("Archivos recibidos y fallos", "Received files and failures"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(null, null)
+                enableVibration(false)
+            },
+        )
+        nm(c).createNotificationChannel(
             NotificationChannel(CHANNEL, Tr.t("Transferencias", "Transfers"), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
         )
     }
@@ -206,10 +216,19 @@ object TransferNotices {
         answered(id)
         val s = open.firstOrNull { id in it.b.files } ?: return
         s.b.end(id, e.optBoolean("ok"), e.optString("code") == "CANCELLED", e.optString("path"))
+        s.b.files[id]?.hushed = Files.serves(id)
         if (s.b.running.isNotEmpty()) return draw(s)
         // All of them, as far as it is known: another one may start in a moment.
         draw(s, force = true)
-        s.closer = Runnable { close(s) }.also { worker.postDelayed(it, GAP_MS) }
+        s.closer = Runnable { cue(s) }.also { worker.postDelayed(it, CUE_MS) }
+    }
+
+    @Synchronized private fun cue(s: Shown) {
+        if (s.b.running.isNotEmpty()) return
+        s.closer = Runnable { close(s) }.also { worker.postDelayed(it, GAP_MS - CUE_MS) }
+        // Asked now: the order to attach it may come after the file.
+        s.b.files.forEach { (id, f) -> if (ChatAttach.owns(id)) f.hushed = true }
+        s.b.cue?.let(Cues::play)
     }
 
     @Synchronized private fun close(s: Shown) {
@@ -220,7 +239,7 @@ object TransferNotices {
         nm(c).cancel(id)
         // A chat's attachments have their own notice (the chat they go to).
         val ok = t.ok.filterKeys { !ChatAttach.owns(it) }
-        val b = Notification.Builder(c, ALERT).setSmallIcon(R.drawable.ic_stat_alero).setAutoCancel(true)
+        val b = Notification.Builder(c, RESULT).setSmallIcon(R.drawable.ic_stat_alero).setAutoCancel(true)
             .setContentIntent(openApp(c, "files"))
         if (t.incoming && ok.isNotEmpty()) {
             val (one, f) = ok.entries.first().toPair()

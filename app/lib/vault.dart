@@ -19,20 +19,43 @@ class VaultEntry {
     required this.kind,
     required this.data,
     required this.created,
+    this.size = 0,
+    this.sha = '',
+    this.mime = '',
+    this.thumb = '',
   });
 
   final String id;
   final String name;
-  final String kind; // note | file
-  final String data; // note text or base64-encoded file content
+  final String kind; // note | file | blob
+  /// Note text, base64-encoded file content, or (a blob: its contents are in a file of their own) the key they open with.
+  final String data;
   final DateTime created;
+
+  /// A blob's: what its contents are, checked before the original is erased, and a small picture of them.
+  final int size;
+  final String sha, mime, thumb;
   bool get isNote => kind == 'note';
-  int get bytes => isNote ? utf8.encode(data).length : (data.length * 3 ~/ 4);
+  bool get isBlob => kind == 'blob';
+  bool get isVideo => isBlob && mime.startsWith('video/');
+  bool get isPicture => isBlob
+      ? mime.startsWith('image/')
+      : !isNote &&
+            RegExp(
+              r'\.(jpe?g|png|gif|webp|bmp)$',
+              caseSensitive: false,
+            ).hasMatch(name);
+  int get bytes => isBlob
+      ? size
+      : isNote
+      ? utf8.encode(data).length
+      : (data.length * 3 ~/ 4);
   Uint8List get fileBytes => base64Decode(data);
+  Uint8List get key => base64Decode(data);
 
   factory VaultEntry.fromMap(String id, Map<String, dynamic> map) {
     final kind = map['kind'] as String?;
-    if (kind != 'note' && kind != 'file') {
+    if (kind != 'note' && kind != 'file' && kind != 'blob') {
       throw FormatException(tx('Formato de bóveda no admitido'));
     }
     return VaultEntry(
@@ -41,6 +64,10 @@ class VaultEntry {
       kind: kind!,
       data: map['data'] as String? ?? '',
       created: DateTime.parse(map['created'] as String),
+      size: int.tryParse('${map['size']}') ?? 0,
+      sha: map['sha'] as String? ?? '',
+      mime: map['mime'] as String? ?? '',
+      thumb: map['thumb'] as String? ?? '',
     );
   }
 
@@ -49,7 +76,53 @@ class VaultEntry {
     'kind': kind,
     'data': data,
     'created': created.toUtc().toIso8601String(),
+    if (isBlob) ...{'size': '$size', 'sha': sha, 'mime': mime, 'thumb': thumb},
   };
+}
+
+/// Moves files into the vault: the original of each is erased only once its copy is [keep]t, read back and found whole
+/// ([check]). Whatever fails on the way leaves that original where it was.
+Future<({int moved, List<T> failed, List<T> kept})> moveIn<T, E>(
+  List<T> items, {
+  required Future<E> Function(T) keep,
+  required Future<bool> Function(T, E) check,
+
+  /// Erases the originals; those still there.
+  required Future<List<E>> Function(List<E>) erase,
+}) async {
+  final safe = <(T, E)>[];
+  final failed = <T>[], kept = <T>[];
+  for (final i in items) {
+    try {
+      final e = await keep(i);
+      var whole = false;
+      try {
+        whole = await check(i, e);
+      } catch (_) {
+        // not proven: the original stays
+      }
+      whole ? safe.add((i, e)) : kept.add(i);
+    } catch (_) {
+      failed.add(i);
+    }
+  }
+  if (safe.isNotEmpty) {
+    List<E> left;
+    try {
+      left = await erase([for (final s in safe) s.$2]);
+    } catch (_) {
+      left = [for (final s in safe) s.$2];
+    }
+    kept.addAll([
+      for (final s in safe)
+        if (left.contains(s.$2)) s.$1,
+    ]);
+  }
+  return (
+    moved: items.length - failed.length - kept.length,
+    failed: failed,
+    kept: kept,
+  );
 }
 
 class VaultStore {
@@ -73,6 +146,12 @@ class VaultStore {
       throw FormatException(tx('La clave necesita al menos 4 caracteres.'));
     }
     final old = await list();
+    // Sealed again under the key or lost: none may be skipped.
+    if (unreadable > 0) {
+      throw FormatException(
+        tx('No se pudo proteger o abrir el contenido de la bóveda.'),
+      );
+    }
     _key = key;
     for (final entry in old) {
       await store(entry);
@@ -169,22 +248,34 @@ class VaultStore {
     return base64Decode(stdoutText.trim());
   }
 
+  /// Records the last [list] could not open. One that is damaged must not keep the others out of reach.
+  int unreadable = 0;
+
+  Future<VaultEntry> _read(File item, String id) async {
+    final decoded = jsonDecode(
+      utf8.decode(await _open(await item.readAsBytes())),
+    );
+    if (decoded is! Map<String, dynamic>) {
+      throw FormatException(tx('Registro cifrado inválido'));
+    }
+    return VaultEntry.fromMap(id, decoded);
+  }
+
   Future<List<VaultEntry>> list() async {
     final root = await _folder();
+    unreadable = 0;
     final entries = <VaultEntry>[];
     await for (final item in root.list(followLinks: false)) {
       if (item is! File || !item.path.endsWith('.avlt')) continue;
       final name = item.uri.pathSegments.last;
       final id = name.substring(0, name.length - '.avlt'.length);
       if (!_validId(id)) continue;
-      // Never ignore failed authentication / corrupt records silently.
-      final decoded = jsonDecode(
-        utf8.decode(await _open(await item.readAsBytes())),
-      );
-      if (decoded is! Map<String, dynamic>) {
-        throw FormatException(tx('Registro cifrado inválido'));
+      // Failed authentication and corrupt records are counted, and the screen says so.
+      try {
+        entries.add(await _read(item, id));
+      } catch (_) {
+        unreadable++;
       }
-      entries.add(VaultEntry.fromMap(id, decoded));
     }
     entries.sort((a, b) => b.created.compareTo(a.created));
     return entries;
@@ -228,25 +319,64 @@ class VaultStore {
     return entry;
   }
 
-  Future<void> saveFile(String name, Uint8List bytes) async {
+  Future<File> _file(String id) async {
+    if (!_validId(id)) throw FormatException(tx('ID inválido'));
+    return File('${(await _folder()).path}${Platform.pathSeparator}$id.avlt');
+  }
+
+  /// The record as it is on the disk now, not as it was meant to be written.
+  Future<VaultEntry> reread(String id) async => _read(await _file(id), id);
+
+  /// Android: a file picked in the system's dialog, of any size. Also whether all of it was read.
+  Future<({VaultEntry entry, bool whole})> saveBlob(String name, int fd) async {
+    final id = _newId();
+    try {
+      final m = await Native.vaultImport(fd, id);
+      final entry = VaultEntry(
+        id: id,
+        name: name,
+        kind: 'blob',
+        data: base64Encode(m['key']! as Uint8List),
+        created: DateTime.now().toUtc(),
+        size: m['size']! as int,
+        sha: base64Encode(m['sha']! as Uint8List),
+        mime: m['mime']! as String,
+        thumb: base64Encode(m['thumb']! as Uint8List),
+      );
+      await store(entry);
+      return (entry: entry, whole: m['whole'] == true);
+    } catch (_) {
+      // Contents without a record cannot be opened by anyone.
+      if (!await (await _file(id)).exists()) await Native.vaultDrop(id);
+      rethrow;
+    }
+  }
+
+  /// Does what is on the disk, opened with what is on the disk, give the whole file back?
+  Future<bool> verifyBlob(String id) async {
+    final e = await reread(id);
+    return e.isBlob &&
+        await Native.vaultVerify(id, e.key, e.size, base64Decode(e.sha));
+  }
+
+  Future<VaultEntry> saveFile(String name, Uint8List bytes) async {
     if (bytes.length > maxFileBytes) {
       throw FormatException(tx('Archivo demasiado grande (máximo 8 MB).'));
     }
-    await store(
-      VaultEntry(
-        id: _newId(),
-        name: name,
-        kind: 'file',
-        data: base64Encode(bytes),
-        created: DateTime.now().toUtc(),
-      ),
+    final entry = VaultEntry(
+      id: _newId(),
+      name: name,
+      kind: 'file',
+      data: base64Encode(bytes),
+      created: DateTime.now().toUtc(),
     );
+    await store(entry);
+    return entry;
   }
 
   Future<void> remove(VaultEntry entry) async {
-    if (!_validId(entry.id)) throw FormatException(tx('ID inválido'));
-    final root = await _folder();
-    final file = File('${root.path}${Platform.pathSeparator}${entry.id}.avlt');
+    final file = await _file(entry.id);
     if (await file.exists()) await file.delete();
+    if (entry.isBlob) await Native.vaultDrop(entry.id);
   }
 }

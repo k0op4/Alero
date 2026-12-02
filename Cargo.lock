@@ -1815,6 +1815,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pb-cli"
+version = "0.1.0"
+dependencies = [
+ "pb-core",
+ "serde_json",
+]
+
+[[package]]
 name = "pb-core"
 version = "0.0.1"
 dependencies = [

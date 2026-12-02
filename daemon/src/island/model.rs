@@ -127,6 +127,15 @@ pub struct Notif {
     pub avatar: Option<Image>,
 }
 
+/// How a notification of this computer's Windows is told from the phone's (a phone's key never starts like this).
+pub const WIN: &str = "win:";
+
+impl Notif {
+    pub fn is_win(&self) -> bool {
+        self.peer.is_empty() && self.key.starts_with(WIN)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub text: String,
@@ -240,7 +249,8 @@ pub fn load_devices(json: &str) -> HashMap<String, Image> {
     map.iter()
         .filter_map(|(id, p)| {
             let bytes = std::fs::read(p.as_str()?).ok()?;
-            Some((id.clone(), decode_image(&bytes)?))
+            // Shown about 48 px tall: a 1000 px render sampled straight down that far comes out jagged.
+            Some((id.clone(), decode_image(&bytes)?.shrunk(160)))
         })
         .collect()
 }
@@ -533,7 +543,9 @@ impl Model {
                 let same = self.notifs.iter().any(|o| o.key == key && o.title == n.title && o.text == n.text);
                 self.notifs.retain(|o| o.key != key);
                 self.notifs.push_front(n);
-                self.notifs.truncate(12);
+                // The phone's, that is: Windows' own are bounded where they are read.
+                let mut phone = 0;
+                self.notifs.retain(|o| o.is_win() || { phone += 1; phone <= 12 });
                 (!same).then_some(Notice::Notif(key))
             }
             // The phone's answer to a reply sent from the island ("island-…"): the app's own answers say nothing here.
@@ -595,7 +607,19 @@ impl Model {
     pub fn tidy(&mut self, now: Instant) {
         self.batches.tidy(self.now, 600.0);
         self.xfers.retain(|x| x.state == XState::Running || now.duration_since(x.at) < Duration::from_secs(600));
-        self.notifs.retain(|n| now.duration_since(n.at) < Duration::from_secs(3600));
+        self.notifs.retain(|n| n.is_win() || now.duration_since(n.at) < Duration::from_secs(3600));
+    }
+
+    /// Windows' notifications as they are now. True when something changed.
+    pub fn set_win_notifs(&mut self, list: Vec<Notif>) -> bool {
+        let id = |n: &Notif| (n.key.clone(), n.title.clone(), n.text.clone());
+        if self.notifs.iter().filter(|n| n.is_win()).map(id).eq(list.iter().map(id)) {
+            return false;
+        }
+        self.notifs.retain(|n| !n.is_win());
+        self.notifs.extend(list);
+        self.notifs.make_contiguous().sort_by_key(|n| std::cmp::Reverse(n.at));
+        true
     }
 
     /// How many notifications arrived since `since`.

@@ -363,6 +363,22 @@ ThemeData buildTheme(
       opticalSize: 20,
     ),
     dividerTheme: DividerThemeData(color: p.line, space: 1, thickness: 1),
+    // Every bar in the app: a hairline rounded track and a small accent dot, no step dots.
+    sliderTheme: SliderThemeData(
+      trackHeight: 2,
+      activeTrackColor: scheme.primary,
+      inactiveTrackColor: scheme.surfaceContainerHighest,
+      disabledActiveTrackColor: scheme.onSurface.withValues(alpha: .28),
+      disabledInactiveTrackColor: scheme.onSurface.withValues(alpha: .08),
+      trackShape: const RoundedRectSliderTrackShape(),
+      tickMarkShape: SliderTickMarkShape.noTickMark,
+      thumbShape: const DotThumb(),
+      thumbColor: scheme.primary,
+      disabledThumbColor: scheme.onSurface.withValues(alpha: .38),
+      overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+      overlayColor: scheme.primary.withValues(alpha: .10),
+      showValueIndicator: ShowValueIndicator.onDrag,
+    ),
     cardTheme: CardThemeData(
       color: p.surface,
       elevation: 0,
@@ -504,4 +520,42 @@ ThemeData buildTheme(
 
 extension PaletteOf on BuildContext {
   Palette get pal => Theme.of(this).extension<Palette>()!;
+}
+
+/// The handle of every bar: a small accent dot that grows a little while it is held.
+class DotThumb extends SliderComponentShape {
+  const DotThumb();
+
+  static const _radius = 6.0;
+
+  @override
+  Size getPreferredSize(bool enabled, bool discrete) =>
+      const Size.fromRadius(_radius);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    context.canvas.drawCircle(
+      center,
+      4 + 2 * activationAnimation.value,
+      Paint()
+        ..color = Color.lerp(
+          sliderTheme.disabledThumbColor,
+          sliderTheme.thumbColor,
+          enableAnimation.value,
+        )!,
+    );
+  }
 }

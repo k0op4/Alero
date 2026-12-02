@@ -11,6 +11,8 @@ internal class TransferBatch(val peer: String, val peerName: String, val incomin
         var over = false
         var ok = false
         var cancelled = false
+        /** Nobody here is waiting for it (a computer took it, or it goes to a chat that says so itself). */
+        var hushed = false
     }
 
     val files = LinkedHashMap<String, Item>()
@@ -20,6 +22,15 @@ internal class TransferBatch(val peer: String, val peerName: String, val incomin
     val over get() = files.values.count { it.over }
     val ok get() = files.filterValues { it.ok }
     val failed get() = files.values.count { it.over && !it.ok && !it.cancelled }
+    /** What its end sounds like. A failure is heard even if other files got there; a cancelled file is no news. */
+    val cue: Cue? get() {
+        val heard = files.values.filter { !it.hushed }
+        return when {
+            heard.any { it.over && !it.ok && !it.cancelled } -> Cue.FAILED
+            heard.none { it.ok } -> null
+            else -> if (incoming) Cue.RECEIVED else Cue.SENT
+        }
+    }
     val bytes get() = files.values.sumOf { it.total }
     val bytesDone get() = files.values.sumOf { if (it.over) it.total else minOf(it.done, it.total) }
 

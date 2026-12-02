@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Package identity for alero_daemon.exe ("package with external location"): the files stay where the installer put
+     them. Windows only lets a program with identity read its notifications. Built by tools/windows-identity.ps1; the
+     names must match the msix element that daemon/build.rs embeds in the exe. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 uap10 rescap">
+  <Identity Name="Alero.Desktop" Publisher="CN=Alero" Version="@VERSION@.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Alero</DisplayName>
+    <PublisherDisplayName>Alero</PublisherDisplayName>
+    <Logo>icons\48.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+  <Resources>
+    <Resource Language="es" />
+    <Resource Language="en" />
+  </Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+    <uap3:Capability Name="userNotificationListener" />
+    <DeviceCapability Name="radios" />
+  </Capabilities>
+  <Applications>
+    <!-- win32App: no file or registry virtualization, or the settings would move somewhere else. Not in the Start menu. -->
+    <Application Id="Daemon" Executable="alero_daemon.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements AppListEntry="none" DisplayName="Alero" Description="Alero" BackgroundColor="transparent"
+        Square150x150Logo="icons\144.png" Square44x44Logo="icons\48.png" />
+    </Application>
+  </Applications>
+</Package>

@@ -27,6 +27,20 @@ class TransferBatchTest {
         assertEquals("0", b.first)
     }
 
+    @Test fun theCueTellsAFailureAndIgnoresCancelledAndHushed() {
+        val b = batch(1, 1, 1)
+        b.end("0", ok = false, cancelled = true, path = "")
+        assertEquals(null, b.cue)
+        b.end("1", ok = true, cancelled = false, path = "/x")
+        assertEquals(Cue.RECEIVED, b.cue)
+        b.files["1"]!!.hushed = true
+        assertEquals(null, b.cue)
+        b.end("2", ok = false, cancelled = false, path = "")
+        assertEquals(Cue.FAILED, b.cue)
+        val out = TransferBatch("p", "PC", false).apply { start("a", "a", 1); end("a", ok = true, cancelled = false, path = "") }
+        assertEquals(Cue.SENT, out.cue)
+    }
+
     @Test fun emptyFilesCountOneByOne() {
         val b = batch(0, 0)
         assertEquals(0, b.permille)

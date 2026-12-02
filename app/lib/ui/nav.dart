@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' hide Icon, Text;
 import 'expressive.dart';
 import 'theme.dart';
 import 'icon.dart';
+import '../haptic.dart';
 import '../l10n.dart';
 
 class NavData {
@@ -167,7 +168,10 @@ class _AleroNavBarState extends State<AleroNavBar>
                           2 * AleroNavBar._side -
                           AleroNavBar._icon -
                           AleroNavBar._gap,
-                      onTap: () => widget.onSelect(i),
+                      onTap: () {
+                        if (i != widget.selected) Haptic.tick();
+                        widget.onSelect(i);
+                      },
                       selected: i == widget.selected,
                     ),
                 ],

@@ -14,9 +14,11 @@ import 'chats.dart';
 import 'convo.dart';
 import 'device_image.dart';
 import 'fs_client.dart';
+import 'haptic.dart';
 import 'island_prefs.dart' show normalizeHex;
 import 'l10n.dart' show L10n, tr, tx;
 import 'native.dart';
+import 'net_check.dart';
 import 'pc_remote.dart';
 import 'pc_files.dart';
 import 'phone_control.dart';
@@ -111,6 +113,9 @@ class Hub extends ChangeNotifier {
   String myId = '', name = '', downloads = '', startError = '';
   bool autoAccept = true;
   bool checkUpdates = true;
+
+  /// Sounds when a transfer ends (the daemon and the Android service play them).
+  bool sounds = true;
   final messages = StreamController<String>.broadcast();
   // Network diagnostics are needed by the QR screen, not by Android's
   // background transfer/notification service.
@@ -129,11 +134,19 @@ class Hub extends ChangeNotifier {
   Chats chats(String peerId) => _chats[peerId] ??= Chats();
 
   /// Notifications worth listing on the computer: a chat whose last message is the user's own answer is done,
-  /// though it stays on the phone so it can still be answered from Mensajes.
-  List<PhoneNotif> freshNotifs(String peerId) => [
-    for (final n in notifs[peerId] ?? const <PhoneNotif>[])
-      if (!(n.chat && (_chats[peerId]?[n.key]?.answered ?? false))) n,
-  ];
+  /// though it stays on the phone so it can still be answered from Mensajes. So is the SMS app's notice of a
+  /// thread answered elsewhere (here, or another computer): the phone keeps it, the store says it is read.
+  List<PhoneNotif> freshNotifs(String peerId) {
+    final read = sms.peerId == peerId ? sms.threads.where((t) => t.read).toList() : const <SmsThread>[];
+    bool done(PhoneNotif n) {
+      final c = _chats[peerId]?[n.key];
+      return n.chat && c != null && (c.answered || n.sms && Convo.sameAsSms(c, read));
+    }
+    return [
+      for (final n in notifs[peerId] ?? const <PhoneNotif>[])
+        if (!done(n)) n,
+    ];
+  }
 
   /// Conversations in Mensajes with something unseen, on the connected phone.
   int get unreadConvos {
@@ -405,6 +418,8 @@ class Hub extends ChangeNotifier {
     name = s['name'] as String? ?? await Native.deviceName();
     autoAccept = s['autoAccept'] as bool? ?? true;
     checkUpdates = s['checkUpdates'] as bool? ?? true;
+    sounds = s['sounds'] as bool? ?? true;
+    Haptic.on = s['haptics'] as bool? ?? true;
     setupDone = s['setupDone'] == true;
     themeMode.value = s['theme'] as String? ?? 'dark';
     L10n.instance.set(s['language'] as String? ?? 'system');
@@ -488,6 +503,9 @@ class Hub extends ChangeNotifier {
       }
     });
     if (!Platform.isAndroid) {
+      if (Scrcpy.hasAdb) {
+        Timer.periodic(const Duration(seconds: 10), (_) => _autoCable());
+      }
       PhoneSessions.instance.addListener(_sessionsChanged);
       // Closing Alero ends every phone session: no scrcpy window is left driving a phone on its own.
       AppLifecycleListener(
@@ -586,6 +604,8 @@ class Hub extends ChangeNotifier {
         'name': name,
         'autoAccept': autoAccept,
         'checkUpdates': checkUpdates,
+        'sounds': sounds,
+        'haptics': Haptic.on,
         'theme': theme,
         'language': L10n.instance.pref,
         'amoled': amoled.value,
@@ -1768,6 +1788,45 @@ class Hub extends ChangeNotifier {
     _keepCable();
   }
 
+  DateTime? _offlineSince;
+  bool _autoCableBusy = false, _autoCableDone = false;
+
+  /// Desktop, every ~10 s: a paired phone that stays offline for a while and one authorised USB phone → the cable,
+  /// quietly (no message unless it connected). Tried once per offline spell; Wi-Fi coming back re-arms it.
+  Future<void> _autoCable() async {
+    if (_autoCableBusy || myId.isEmpty) return;
+    final off = peers.any((p) => p.trusted && p.state != pb.PeerState.connected);
+    if (!off) {
+      _offlineSince = null;
+      _autoCableDone = false;
+      return;
+    }
+    final now = DateTime.now();
+    _offlineSince ??= now;
+    if (_autoCableDone ||
+        !wantCable(offlineSince: _offlineSince, now: now, cableActive: _cableKeeper != null)) {
+      return;
+    }
+    _autoCableBusy = true;
+    try {
+      final phone = pb.defaultPort() + 1, pc = pb.defaultPort();
+      if (await Scrcpy.cable(phonePort: phone, pcPort: pc) != null) return;
+      _autoCableDone = true;
+      // Pairing verifies the TLS identity: a stranger's phone is asked about, never trusted silently.
+      await pb.pairWithAddr(addr: '127.0.0.1:$phone');
+      _keepCable();
+      // Said only once the phone is really there over the cable (the handshake takes a moment).
+      await Future<void>.delayed(const Duration(seconds: 4));
+      if (peers.any((p) => p.trusted && p.state == pb.PeerState.connected && p.addr.startsWith('127.'))) {
+        messages.add(tx('Conectado por cable USB'));
+      }
+    } catch (_) {
+      // no cable, no adb or no phone right now: the next tick tries again
+    } finally {
+      _autoCableBusy = false;
+    }
+  }
+
   Timer? _cableKeeper;
   bool _cableBusy = false;
 
@@ -2043,6 +2102,15 @@ class Hub extends ChangeNotifier {
     checkUpdates = on;
     saveSettings();
     notifyListeners();
+  }
+
+  /// [haptics] is the phone's: vibration of transfers and touch response.
+  Future<void> setCues({bool? sounds, bool? haptics}) async {
+    this.sounds = sounds ?? this.sounds;
+    Haptic.on = haptics ?? Haptic.on;
+    saveSettings();
+    notifyListeners();
+    await Native.setCues(sounds: this.sounds, haptics: Haptic.on);
   }
 
   Future<void> setAutoAccept(bool on) async {

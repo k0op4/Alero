@@ -408,17 +408,26 @@ class MotionSwitch extends StatelessWidget {
     this.forward = true,
     this.axis = Axis.horizontal,
     this.distance = 12,
+    this.alignment = Alignment.center,
   });
   final Widget child;
   final bool forward;
   final Axis axis;
   final double distance;
 
+  /// Where the leaving and arriving content line up; topCenter for pages of different heights, or the shorter one
+  /// floats to the middle and then jumps.
+  final Alignment alignment;
+
   @override
   Widget build(BuildContext context) => AnimatedSwitcher(
     duration: motion(context, Fluent.d250),
     switchInCurve: Fluent.enter,
     switchOutCurve: Fluent.enter,
+    layoutBuilder: (current, previous) => Stack(
+      alignment: alignment,
+      children: [...previous, ?current],
+    ),
     transitionBuilder: (c, a) {
       // The leaving child's animation runs 1 -> 0 and its key is no longer the current one.
       final dir = (forward ? 1 : -1) * (c.key == child.key ? 1 : -1);

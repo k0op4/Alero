@@ -497,8 +497,11 @@ impl Remote {
         let name = format!("Captura-PC-{secs}.jpg");
         let path = dir.join(&name);
         if std::fs::write(&path, data).is_ok() {
-            if let Err(e) = engine.send_file(peer, &path, Some(&name)) {
-                let _ = engine.send_message(peer, "pb.x.remote.denied", json!({"reason": "shot_failed", "detail": e}));
+            match engine.send_file(peer, &path, Some(&name)) {
+                Ok(id) => crate::sound::taken(id),
+                Err(e) => {
+                    let _ = engine.send_message(peer, "pb.x.remote.denied", json!({"reason": "shot_failed", "detail": e}));
+                }
             }
         }
     }

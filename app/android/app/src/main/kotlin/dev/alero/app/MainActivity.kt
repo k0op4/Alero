@@ -38,6 +38,10 @@ class MainActivity : FlutterActivity() {
         (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).createMulticastLock("alero:ui").apply { setReferenceCounted(false) }
     }
     private val fileLocations by lazy { getSharedPreferences("file_locations", MODE_PRIVATE) }
+    private val vaultOriginals = java.util.concurrent.ConcurrentHashMap<String, Uri>()
+    private var vaultPrepared: MethodChannel.Result? = null
+    private var vaultPlayed: MethodChannel.Result? = null
+    private var vaultErased: Pair<List<VaultFiles.Left>, MethodChannel.Result>? = null
     private val sourceUris = java.util.concurrent.ConcurrentHashMap<Int, Uri>() // written off the main thread
     private var pickResult: MethodChannel.Result? = null
     private var scanResult: MethodChannel.Result? = null
@@ -146,6 +150,11 @@ class MainActivity : FlutterActivity() {
     /** Answers Dart with `blocked`: something was denied and Android will not ask again (only system settings can grant it). */
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == VAULT_PLACE) {
+            vaultPrepared?.success(null)
+            vaultPrepared = null
+            return
+        }
         if (requestCode != MEDIA && requestCode != SMS && requestCode != CALLS) return
         val r = mediaResult ?: return
         mediaResult = null
@@ -183,32 +192,55 @@ class MainActivity : FlutterActivity() {
                         }.start()
                     }
                 }
-                "readVaultPicked" -> {
-                    val descriptor = call.arguments as? Int
-                    val uri = if (descriptor != null) sourceUris[descriptor] else null
-                    if (uri == null) {
-                        result.error("missing_vault_file", Tr.t("Selecciona un archivo primero.", "Select a file first."), null)
-                    } else {
-                        Thread {
-                            try {
-                                val maxBytes = 8 * 1024 * 1024
-                                val data = java.io.ByteArrayOutputStream()
-                                contentResolver.openInputStream(uri)!!.use { input ->
-                                    val chunk = ByteArray(32768)
-                                    while (true) {
-                                        val n = input.read(chunk)
-                                        if (n < 0) break
-                                        if (n == 0) continue
-                                        if (data.size() + n > maxBytes) error("Archivo supera 8 MB")
-                                        data.write(chunk, 0, n)
-                                    }
-                                }
-                                runOnUiThread { result.success(data.toByteArray()) }
-                            } catch (_: Exception) {
-                                runOnUiThread { result.error("vault_file", Tr.t("El archivo no se pudo leer (máximo 8 MB).", "The file couldn't be read (8 MB maximum)."), null) }
-                            }
-                        }.start()
+                // A photo's place is only read with this one, which comes with the photos' permission without asking again.
+                "vaultPrepare" -> {
+                    VaultFiles.tidy(this)
+                    val images = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+                    val granted = { p: String -> checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+                    if (Build.VERSION.SDK_INT >= 29 && granted(images) && !granted(Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+                        vaultPrepared?.success(null)
+                        vaultPrepared = result
+                        requestPermissions(arrayOf(Manifest.permission.ACCESS_MEDIA_LOCATION), VAULT_PLACE)
+                    } else result.success(null)
+                }
+                "vaultImport" -> {
+                    val uri = sourceUris[call.argument<Int>("fd")]
+                    vault(result) {
+                        val id = call.argument<String>("id")!!
+                        val made = VaultFiles.import(this, uri ?: error("nothing picked"), id)
+                        // By the entry's id, never by descriptor: those numbers are used again for other files.
+                        vaultOriginals[id] = uri
+                        made
                     }
+                }
+                "vaultVerify" -> vault(result) {
+                    VaultFiles.sync(this)
+                    VaultBlob.verify(VaultFiles.blob(this, call.argument<String>("id")!!), call.argument<ByteArray>("key")!!, call.argument<Number>("size")!!.toLong(), call.argument<ByteArray>("sha")!!)
+                }
+                "vaultErase" -> vaultErase(call.arguments as List<*>, result)
+                "vaultRead" -> vault(result) {
+                    val file = VaultFiles.blob(this, call.argument<String>("id")!!)
+                    require(file.length() <= 48L * 1024 * 1024) { "too big to show" }
+                    java.io.ByteArrayOutputStream(file.length().toInt()).also { VaultBlob.open(file, call.argument<ByteArray>("key")!!, it) }.toByteArray()
+                }
+                "vaultExport" -> vault(result) {
+                    VaultFiles.export(this, call.argument<String>("id")!!, call.argument<ByteArray>("key")!!, call.argument<String>("name")!!, call.argument<String>("mime")!!)
+                    null
+                }
+                "vaultPlay" -> {
+                    VaultPlayer.next = VaultFiles.blob(this, call.argument<String>("id")!!) to call.argument<ByteArray>("key")!!
+                    vaultPlayed?.success("done")
+                    vaultPlayed = result
+                    try { startActivityForResult(Intent(this, VaultPlayer::class.java), VAULT_PLAYER) }
+                    catch (_: Exception) {
+                        VaultPlayer.next = null
+                        vaultPlayed = null
+                        result.success("failed")
+                    }
+                }
+                "vaultDrop" -> vault(result) {
+                    VaultFiles.blob(this, call.arguments as String).delete()
+                    null
                 }
                 "installPermission" -> result.success(packageManager.canRequestPackageInstalls())
                 "requestInstallPermission" -> {
@@ -284,6 +316,10 @@ class MainActivity : FlutterActivity() {
                 "setBackground" -> {
                     Prefs.setBackground(this, call.arguments as Boolean)
                     PbService.update(this, Features.onlineNames())
+                    result.success(null)
+                }
+                "setCues" -> {
+                    Prefs.setCues(this, call.argument<Boolean>("sounds") != false, call.argument<Boolean>("haptics") != false)
                     result.success(null)
                 }
                 "alert" -> {
@@ -445,6 +481,38 @@ class MainActivity : FlutterActivity() {
         Thread { val files = safeDescriptors(uris); runOnUiThread { result.success(mapOf("files" to files, "text" to text)) } }.start()
     }
 
+    /** Off the main thread: a video takes its time. */
+    private fun vault(result: MethodChannel.Result, work: () -> Any?) = Thread {
+        try {
+            val r = work()
+            runOnUiThread { result.success(r) }
+        } catch (e: Throwable) {
+            android.util.Log.w("AleroVault", "vault: ${e.javaClass.simpleName}")
+            runOnUiThread { result.error("vault_file", Tr.t("No se pudo leer o guardar el archivo.", "The file couldn't be read or saved."), null) }
+        }
+    }.start()
+
+    /** Erases the originals of these entries (verified copies: Dart asks only then) and answers which ones are still there. */
+    private fun vaultErase(ids: List<*>, result: MethodChannel.Result) = vault(object : MethodChannel.Result {
+        override fun success(r: Any?) {
+            @Suppress("UNCHECKED_CAST") val ask = r as? Pair<List<VaultFiles.Left>, PendingIntent?>
+            val pending = ask?.second
+            if (pending == null) return result.success(ask?.first?.map { it.id } ?: ids)
+            vaultErased?.let { (_, old) -> old.error("vault_file", "replaced", null) }
+            vaultErased = ask.first to result
+            try { startIntentSenderForResult(pending.intentSender, VAULT_ERASE, null, 0, 0, 0) }
+            catch (_: Exception) { vaultErased = null; result.success(ask.first.map { it.id }) }
+        }
+        override fun error(c: String, m: String?, d: Any?) = result.error(c, m, d)
+        override fun notImplemented() = result.notImplemented()
+    }) {
+        val mine = ids.mapNotNull { id -> vaultOriginals.remove(id)?.let { id as String to it } }
+        val (left, request) = VaultFiles.erase(this, mine)
+        // Whose original is not known any more (the screen was made again meanwhile) is not erased: it counts as there.
+        val lost = ids.filter { id -> mine.none { it.first == id } }.map { VaultFiles.Left(it as String, null) }
+        (left + lost) to request
+    }
+
     private fun pick(result: MethodChannel.Result) {
         pickResult?.success(emptyList<Any>())
         pickResult = result
@@ -463,6 +531,17 @@ class MainActivity : FlutterActivity() {
         }
         if (requestCode == AppSecurity.REQUEST) {
             security.finish(resultCode == Activity.RESULT_OK)
+            return
+        }
+        if (requestCode == VAULT_PLAYER) {
+            vaultPlayed?.success(when (resultCode) { VaultPlayer.LEFT -> "left"; VaultPlayer.FAILED -> "failed"; else -> "done" })
+            vaultPlayed = null
+            return
+        }
+        if (requestCode == VAULT_ERASE) {
+            val (asked, r) = vaultErased ?: return
+            vaultErased = null
+            vault(r) { if (resultCode == Activity.RESULT_OK) VaultFiles.remaining(this, asked) else asked.map { it.id } }
             return
         }
         if (requestCode == TREE) {
@@ -657,6 +736,9 @@ class MainActivity : FlutterActivity() {
         private const val MEDIA = 44
         private const val SMS = 45
         private const val CALLS = 46
+        private const val VAULT_PLAYER = 47
+        private const val VAULT_ERASE = 48
+        private const val VAULT_PLACE = 49
         private val open = HashMap<Int, ParcelFileDescriptor>()
     }
 }

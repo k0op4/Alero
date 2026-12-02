@@ -22,7 +22,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_BACK, VK_ESCAPE, VK_RETURN, GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_BACK, VK_ESCAPE, VK_RETURN, GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_LBUTTON,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::{DragQueryFileW, SHQueryUserNotificationState, HDROP, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, MsgWaitForMultipleObjects, PeekMessageW,
@@ -30,7 +32,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     QS_ALLINPUT, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WM_HOTKEY,
     WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_KEYDOWN, WM_CHAR, WM_ACTIVATE, SetForegroundWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, GetWindow, GW_HWNDPREV, IsWindowVisible, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, GWL_STYLE, GetClassNameW, GetDesktopWindow, GetShellWindow, GetWindowRect, WS_CAPTION,
+    CallNextHookEx, GetAncestor, GetMessageW, PostMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, KBDLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL,
+    WM_NULL, WM_QUIT, WM_SYSKEYDOWN, LoadCursorW, IDC_ARROW,
 };
+use windows::Win32::System::Threading::GetCurrentThreadId;
 
 use super::run::{Host, HostEvent, Rect};
 use super::ui::Drag;
@@ -184,6 +189,8 @@ pub struct WinHost {
     prev_focus: Option<HWND>,
     frame_interval: Duration,
     last_frame: Instant,
+    /// The thread of the Win+A hook, while it is on.
+    win_a: Option<u32>,
 }
 
 impl WinHost {
@@ -195,14 +202,16 @@ impl WinHost {
             let _ = OleInitialize(None);
             let hinst: HINSTANCE = GetModuleHandleW(None).ok()?.into();
             let class = w!("AleroIslandWindow");
-            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: class, ..Default::default() };
+            // Without a class cursor Windows leaves whatever was shown last over the island (often the busy one).
+            let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: class, hCursor: cursor, ..Default::default() };
             RegisterClassW(&wc);
             // Starts click-through: the resting notch must never intercept input to the window below.
             let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, class, w!("Alero Island"), WS_POPUP, 0, 0, 1, 1, None, None, Some(hinst), None).ok()?;
             let target: IDropTarget = Target.into();
             let _ = RegisterDragDrop(hwnd, &target);
             let dc = CreateCompatibleDC(None);
-            Some(Self { hwnd, dc, bitmap: HBITMAP::default(), bits: ptr::null_mut(), size: (0, 0), shown: false, _target: target, hotkey: false, input: false, top_fights: 0, top_next: None, prev_focus: None, frame_interval: Duration::from_secs_f64(1.0 / 60.0), last_frame: Instant::now() })
+            Some(Self { hwnd, dc, bitmap: HBITMAP::default(), bits: ptr::null_mut(), size: (0, 0), shown: false, _target: target, hotkey: false, input: false, top_fights: 0, top_next: None, prev_focus: None, frame_interval: Duration::from_secs_f64(1.0 / 60.0), last_frame: Instant::now(), win_a: None })
         }
     }
 
@@ -328,6 +337,47 @@ impl Host for WinHost {
         }
     }
 
+    fn window_under(&mut self, x: i32, y: i32) -> bool {
+        unsafe {
+            // Click-through windows (the closed island) are not found by it.
+            let root = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+            if root.0.is_null() || root == self.hwnd || root == GetShellWindow() || root == GetDesktopWindow() {
+                return false;
+            }
+            let mut cls = [0u16; 32];
+            let n = GetClassNameW(root, &mut cls) as usize;
+            // The desktop, and a taskbar at the top.
+            !matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        }
+    }
+
+    fn win_a(&mut self, on: bool) {
+        use std::sync::atomic::Ordering;
+        if on == self.win_a.is_some() {
+            return;
+        }
+        if let Some(tid) = self.win_a.take() {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
+        WAKE.store(self.hwnd.0 as isize, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Its own thread: the system waits for a hook's answer, and the drawing thread may be busy with a frame.
+        let _ = std::thread::Builder::new().name("island-win-a".into()).spawn(move || unsafe {
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(win_a_hook), None, 0);
+            // The queue exists before anyone is told where to post.
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            let _ = tx.send(hook.is_ok().then(|| GetCurrentThreadId()));
+            let Ok(hook) = hook else { return };
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+            let _ = UnhookWindowsHookEx(hook);
+        });
+        self.win_a = rx.recv().ok().flatten();
+    }
+
     fn moving_window(&mut self) -> bool {
         unsafe {
             let fg = GetForegroundWindow();
@@ -422,6 +472,12 @@ impl Host for WinHost {
         self.last_frame = Instant::now();
     }
 
+    // The window keeps its own copy of the last picture: the surface it came from is only needed for the next one.
+    fn trim(&mut self) {
+        self.size = (0, 0);
+        self.surface(1, 1);
+    }
+
     fn beep(&mut self) {
         let _ = unsafe { MessageBeep(MB_ICONASTERISK) };
     }
@@ -488,6 +544,27 @@ impl Host for WinHost {
         self.top_next = Some(std::time::Instant::now() + Duration::from_secs(1 << self.top_fights.min(3)));
         self.top_fights = self.top_fights.saturating_add(1);
     }
+}
+
+/// The window to wake when Win+A is pressed, for the hook (a raw handle: 0 is none).
+static WAKE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Win+A and nothing else: every other key passes untouched and unseen.
+unsafe extern "system" fn win_a_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    use std::sync::atomic::Ordering;
+    if code == 0 && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let held = |vk: VIRTUAL_KEY| GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0;
+        if k.vkCode == 'A' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_SHIFT) && !held(VK_MENU) {
+            // A key nobody uses, so that letting go of Win does not open the Start menu.
+            let dummy = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: flags, ..Default::default() } } };
+            SendInput(&[dummy(KEYBD_EVENT_FLAGS(0)), dummy(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32);
+            push(HostEvent::Quick);
+            let _ = PostMessageW(Some(HWND(WAKE.load(Ordering::Relaxed) as *mut c_void)), WM_NULL, WPARAM(0), LPARAM(0));
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
 }
 
 /// Is a visible always-on-top window above ours and over it? Read-only: walks the windows above it in the z-order.

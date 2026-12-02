@@ -26,6 +26,8 @@ pub enum HostEvent {
     Drag(Drag),
     Drop(Vec<PathBuf>),
     Hotkey,
+    /// Win+A, when the island took it over.
+    Quick,
     /// Typed text and editing keys, while the window holds the keyboard (a reply being written).
     Text(String),
     Key(super::ui::Key),
@@ -42,6 +44,12 @@ pub trait Host {
     fn fullscreen(&mut self, mon: Rect) -> bool;
     /// Is the user dragging or resizing a window right now (so a button held at the top edge is not a file)?
     fn moving_window(&mut self) -> bool;
+    /// Is an application's window under this point (not the desktop)?
+    fn window_under(&mut self, _x: i32, _y: i32) -> bool {
+        false
+    }
+    /// Takes Win+A (reported as [`HostEvent::Quick`]) or gives it back to the system.
+    fn win_a(&mut self, _on: bool) {}
     /// Does the system ask for less animation?
     fn reduce_motion(&mut self) -> bool;
     /// Registers the global hotkey ("ctrl+alt+i"); an empty string removes it.
@@ -53,6 +61,8 @@ pub trait Host {
     /// Waits for the next display refresh (or a short sleep where there is no way to know it).
     fn vsync(&mut self);
     fn beep(&mut self);
+    /// The island has been closed for a while: memory kept for its frames can go.
+    fn trim(&mut self) {}
     /// Puts the shown window back on top of other always-on-top windows (a video player, the taskbar).
     fn keep_on_top(&mut self) {}
     /// Whether the window takes the mouse. Off, clicks fall through to the windows below (the island reads the
@@ -85,6 +95,12 @@ pub enum Msg {
     DropThumb(String, Option<Image>),
     /// Claude Code or Codex started working, went idle or closed (see `pc`).
     Agent(super::pc::Agent, super::pc::Work),
+    /// This computer's radios, night light and brightness.
+    Pc(super::winctl::PcState),
+    /// How this computer is doing.
+    Stats(super::stats::Stats),
+    /// Windows' notifications; None: it does not let Alero read them.
+    WinNotifs(Option<Vec<super::winctl::WinNotif>>),
     /// The answer of something the island does in its own thread: (good, title, text).
     Note(bool, String, String),
 }
@@ -261,6 +277,106 @@ fn contains(r: Rect, x: i32, y: i32) -> bool {
     x >= r.0 && x < r.2 && y >= r.1 && y < r.3
 }
 
+/// What the Windows controls' thread is asked for.
+enum PcReq {
+    State,
+    Stats,
+    Notifs,
+    Set(&'static str, bool),
+    Brightness(f32),
+    Dismiss(u32),
+    Clear,
+    Open(String),
+    Settings(&'static str),
+    Center,
+}
+
+/// The thread that talks to Windows' controls: started by the first request, gone after a while without any.
+struct PcThread {
+    tx: Option<Sender<PcReq>>,
+    out: Sender<Msg>,
+}
+
+impl PcThread {
+    fn send(&mut self, mut r: PcReq) {
+        if let Some(tx) = &self.tx {
+            match tx.send(r) {
+                Ok(()) => return,
+                // It rested: the request comes back, for a new one.
+                Err(e) => r = e.0,
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(r);
+        let out = self.out.clone();
+        if std::thread::Builder::new().name("island-winctl".into()).spawn(move || pc_thread(rx, out)).is_ok() {
+            self.tx = Some(tx);
+        }
+    }
+}
+
+fn pc_thread(rx: Receiver<PcReq>, out: Sender<Msg>) {
+    use super::winctl as w;
+    let mut held: Option<PcReq> = None;
+    let mut meter = super::stats::Meter::default();
+    while let Some(r) = held.take().or_else(|| rx.recv_timeout(Duration::from_secs(20)).ok()) {
+        match r {
+            PcReq::State => {
+                let _ = out.send(Msg::Pc(w::read()));
+            }
+            PcReq::Stats => {
+                let _ = out.send(Msg::Stats(meter.read()));
+            }
+            PcReq::Notifs => {
+                let _ = out.send(Msg::WinNotifs(match w::notifications() {
+                    (w::Access::Allowed, list) => Some(list),
+                    _ => None,
+                }));
+            }
+            PcReq::Set(what, on) => {
+                let (ok, page) = match what {
+                    "wifi" => (w::set_wifi(on), "network-wifi"),
+                    "bt" => (w::set_bt(on), "bluetooth"),
+                    _ => (w::set_night(on), "nightlight"),
+                };
+                // What cannot be switched from here is switched where Windows does it.
+                if !ok {
+                    w::open_settings(page);
+                }
+                let _ = out.send(Msg::Pc(w::read()));
+            }
+            PcReq::Brightness(mut v) => {
+                // A monitor takes about 50 ms to obey: of a drag, only where it is now.
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        PcReq::Brightness(n) => v = n,
+                        other => {
+                            held = Some(other);
+                            break;
+                        }
+                    }
+                }
+                w::set_brightness(v);
+            }
+            PcReq::Dismiss(id) => {
+                w::remove_notification(id);
+            }
+            PcReq::Clear => {
+                w::clear_notifications();
+            }
+            PcReq::Open(aumid) => {
+                w::open_app(&aumid);
+            }
+            PcReq::Settings(page) => {
+                w::open_settings(page);
+            }
+            PcReq::Center => {
+                w::open_center();
+            }
+        }
+    }
+}
+
 struct Geometry {
     x: i32,
     y: i32,
@@ -282,6 +398,11 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
     let lyrics_file = data.join("island-lyrics");
     island.set_lyrics_pref(std::fs::read_to_string(&lyrics_file).is_ok_and(|s| s.trim() == "on"));
     host.hotkey(&cfg.hotkey);
+    host.win_a(cfg.enabled && cfg.win_a);
+    let mut pc = PcThread { tx: None, out: tx.clone() };
+    let mut notifs_at: Option<Instant> = None;
+    let mut stats_at: Option<Instant> = None;
+    let mut under_at: Option<Instant> = None;
     SHOWS_OFFERS.store(cfg.enabled && cfg.auto_expand && cfg.modules.incoming, Ordering::Relaxed);
 
     let wants = Arc::new(AtomicBool::new(false));
@@ -299,6 +420,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
     let mut monitors_at: Option<Instant> = None;
     let mut mon: Option<Rect> = None;
     let mut prev_btn = false;
+    let mut prev_hot = false;
     let mut last_tick = Instant::now();
     let mut last_cfg_check = Instant::now();
     let mut dpi = 1.0f32;
@@ -325,6 +447,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                     host.hotkey(&next.hotkey);
                 }
                 cfg = next;
+                host.win_a(cfg.enabled && cfg.win_a);
                 SHOWS_OFFERS.store(cfg.enabled && cfg.auto_expand && cfg.modules.incoming, Ordering::Relaxed);
                 pc_on.store(cfg.enabled && cfg.modules.pc, Ordering::Relaxed);
                 agents_on.store(cfg.enabled && cfg.modules.agents, Ordering::Relaxed);
@@ -358,6 +481,9 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                 Msg::DropThumb(name, img) => island.set_drop_thumb(&name, img),
                 Msg::Agent(a, w) => island.set_agent(a, w),
                 Msg::Note(good, title, text) => island.flash(good, title, text),
+                Msg::Pc(s) => island.set_pc_state(s),
+                Msg::Stats(s) => island.set_stats(s),
+                Msg::WinNotifs(list) => island.set_win_notifs(list),
                 Msg::Media(m) => {
                     island.model.pc_media = m.map(|(m, art, icon)| Media {
                         icon,
@@ -424,10 +550,17 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                     dpi_at = Some(Instant::now());
                 }
                 let hot = mon.is_some_and(|m| {
-                    let edge = (3.0 * dpi).round().max(2.0) as i32;
+                    let reach = if cfg.behavior == "smart" && !btn { 24.0 } else { 3.0 };
+                    let edge = (reach * dpi).round().max(2.0) as i32;
                     let centre = (m.0 + m.2) / 2 + (cfg.offset_x as f32 * dpi) as i32;
                     let half = (cfg.zone_width as f32 * dpi / 2.0) as i32;
-                    cy >= m.1 && cy < m.1 + edge && contains((m.0, m.1, m.2, m.3), cx, cy) && (cx - centre).abs() <= half
+                    // A floating pill is reached by the pill itself, not only by the edge above it.
+                    let (lx, ly) = ((cx - geom.x) as f32 / geom.k, (cy - geom.y) as f32 / geom.k);
+                    let on_pill = island.dock_box().is_some_and(|r| r.contains(lx, ly));
+                    // The second bubble (two things going on at once) is reached by itself and opens what it shows.
+                    let on_second = island.second_box().is_some_and(|r| r.contains(lx, ly));
+                    island.set_aim_second(on_second);
+                    on_pill || on_second || cy >= m.1 && cy < m.1 + edge && contains((m.0, m.1, m.2, m.3), cx, cy) && (cx - centre).abs() <= half
                 });
                 (btn, hot)
             }
@@ -447,11 +580,23 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
             }
         }
         island.set_rest(!(full && !island.is_open()));
+        // Smart: is a window under the notch? Where it would cover a title bar or a tab.
+        if cfg.behavior == "smart" && !island.is_open() && under_at.is_none_or(|t| t.elapsed() > Duration::from_millis(400)) {
+            under_at = Some(Instant::now());
+            if let Some(m) = mon {
+                let under = host.window_under((m.0 + m.2) / 2 + (cfg.offset_x as f32 * dpi) as i32, m.1 + (20.0 * dpi) as i32);
+                island.set_covering(under);
+            }
+        }
         let dragging_window = btn && hot && host.moving_window();
         // Far from the island (a quarter of a screen below its edge, no button held, nothing on screen moving).
         let far = !island.is_open() && !btn && cur.zip(mon).is_some_and(|((_, cy, _), m)| (cy - m.1) as f32 > 260.0 * dpi);
         island.set_reduce_motion(reduce);
-        island.set_zone(hot && !fullscreen && !dragging_window, btn && !dragging_window, dt);
+        let hot = hot && !fullscreen && !dragging_window;
+        // Time spent asleep before detecting the cursor is not part of its hover or entrance.
+        let dt = if hot && !prev_hot { dt.min(1.0 / 120.0) } else { dt };
+        prev_hot = hot;
+        island.set_zone(hot, btn && !dragging_window, dt);
         // A button held near the top centre may be carrying a file: the closed notch reaches out to it.
         let carry = match cur {
             Some((cx, cy, true)) if !fullscreen && mon.is_some() && !island.is_open() => {
@@ -516,6 +661,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                     island.dropped(files);
                 }
                 HostEvent::Hotkey => island.hotkey(),
+                HostEvent::Quick => island.open_quick(),
                 HostEvent::Text(s) => island.text(&s),
                 HostEvent::Key(k) => island.key(k),
             }
@@ -535,6 +681,24 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
             adb_at = None;
         }
 
+        if island.wants_stats() {
+            if stats_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+                stats_at = Some(Instant::now());
+                pc.send(PcReq::Stats);
+            }
+        } else {
+            stats_at = None;
+        }
+        // Windows' notifications: only while the island is open, every 3 s.
+        if island.wants_win_notifs() {
+            if notifs_at.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+                notifs_at = Some(Instant::now());
+                pc.send(PcReq::Notifs);
+            }
+        } else {
+            notifs_at = None;
+        }
+
         // ------------------------------------------------------------------------------ commands
         let cmds = island.take_cmds();
         if !cmds.is_empty() {
@@ -542,6 +706,15 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
             for c in cmds {
                 match c {
                     Cmd::Beep => host.beep(),
+                    Cmd::Chime => crate::sound::play(crate::sound::Cue::Received, &data),
+                    Cmd::AskPc => pc.send(PcReq::State),
+                    Cmd::PcSet(what, on) => pc.send(PcReq::Set(what, on)),
+                    Cmd::PcBrightness(v) => pc.send(PcReq::Brightness(v)),
+                    Cmd::PcSettings(page) => pc.send(PcReq::Settings(page)),
+                    Cmd::WinDismiss(id) => pc.send(PcReq::Dismiss(id)),
+                    Cmd::WinCenter => pc.send(PcReq::Center),
+                    Cmd::WinClear => pc.send(PcReq::Clear),
+                    Cmd::WinOpen(aumid) => pc.send(PcReq::Open(aumid)),
                     Cmd::Adb { what, on } => {
                         if let Some((peer, ip)) = &adb_peer {
                             let _ = adb_tx.send(super::adb::Req { peer: peer.clone(), ip: ip.clone(), act: Some((what, on)) });
@@ -675,7 +848,9 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                 closed_since = None;
             } else if closed_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5) && !st.animating {
                 // Only the resting notch for a while: the next frame makes a new canvas if it needs one.
-                canvas = None;
+                if canvas.take().is_some() {
+                    host.trim();
+                }
                 crop = Vec::new();
                 island.release_buffers();
             }
@@ -722,7 +897,9 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
             closed_since.get_or_insert_with(Instant::now);
             // Closed for a while: give the frame buffers back.
             if closed_since.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
-                canvas = None;
+                if canvas.take().is_some() {
+                    host.trim();
+                }
                 crop = Vec::new();
                 island.release_buffers();
             }

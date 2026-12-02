@@ -6,6 +6,7 @@ import 'package:flutter/material.dart' hide Icon, Text;
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../batch.dart';
+import '../haptic.dart';
 import '../hub.dart';
 import '../native.dart';
 import 'expressive.dart' show Spring, motion, showAleroDialog;
@@ -55,7 +56,10 @@ Future<bool> showSendPreview(
           ),
           FilledButton(
             autofocus: true,
-            onPressed: () => Navigator.pop(c, true),
+            onPressed: () {
+              Haptic.commit();
+              Navigator.pop(c, true);
+            },
             child: const Text('Enviar'),
           ),
         ],

@@ -8,6 +8,7 @@ import 'widgets.dart';
 import 'icon.dart';
 import '../l10n.dart';
 import 'expressive.dart';
+import 'net_diag.dart';
 
 /// Supported local connections: Alero's USB tunnel and Android's file-transfer mode.
 class ConnectionPanel extends StatelessWidget {
@@ -68,6 +69,16 @@ class ConnectionPanel extends StatelessWidget {
                     icon: const Icon(FluentIcons.usb_plug_24_regular, size: 18),
                     label: const Text('Conectar por cable'),
                   ),
+          ),
+          row(
+            FluentIcons.wifi_1_24_regular,
+            'Diagnóstico de red',
+            'Comprueba la red, el descubrimiento y si los dispositivos emparejados responden, y te dice qué cambiar.',
+            FilledButton.tonalIcon(
+              onPressed: () => showNetDiag(context, hub),
+              icon: const Icon(FluentIcons.stethoscope_24_regular, size: 18),
+              label: const Text('Diagnosticar'),
+            ),
           ),
           if (android) ...[
             row(

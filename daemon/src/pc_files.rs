@@ -178,8 +178,9 @@ pub fn handle(
                 crate::lang::t("Un teléfono emparejado está descargando un archivo autorizado", "A paired phone is downloading an authorized file"),
             );
             let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if engine.send_file(peer, &path, Some(&name)).is_err() {
-                denied(engine, peer, "send_failed");
+            match engine.send_file(peer, &path, Some(&name)) {
+                Ok(id) => crate::sound::taken(id),
+                Err(_) => denied(engine, peer, "send_failed"),
             }
         }
         "pb.x.pcfs.rename" | "pb.x.pcfs.delete" => {

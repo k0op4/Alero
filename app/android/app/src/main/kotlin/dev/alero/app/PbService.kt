@@ -14,11 +14,17 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 
-/** The only setting Kotlin needs on its own, so it works while the UI is closed. */
+/** The settings Kotlin needs on its own, so they work while the UI is closed. */
 object Prefs {
     private fun sp(c: Context) = c.getSharedPreferences("alero", Context.MODE_PRIVATE)
     fun background(c: Context) = sp(c).getBoolean("background", false)
     fun setBackground(c: Context, on: Boolean) = sp(c).edit().putBoolean("background", on).apply()
+
+    /** Sound and vibration when a transfer ends. On by default. */
+    fun sounds(c: Context) = sp(c).getBoolean("sounds", true)
+    fun haptics(c: Context) = sp(c).getBoolean("haptics", true)
+    fun setCues(c: Context, sounds: Boolean, haptics: Boolean) =
+        sp(c).edit().putBoolean("sounds", sounds).putBoolean("haptics", haptics).apply()
 
     /** The owner lets a paired computer browse photos, videos, music and chosen folders. Off by default. */
     fun files(c: Context) = sp(c).getBoolean("files", false)

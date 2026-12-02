@@ -10,6 +10,7 @@ import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../batch.dart';
+import '../haptic.dart';
 import '../hub.dart';
 import '../native.dart';
 import '../src/rust/api/engine.dart' as pb;
@@ -1246,7 +1247,10 @@ class _OfferDialogState extends State<_OfferDialog> {
             child: const Text('Rechazar'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () {
+              Haptic.commit();
+              Navigator.pop(context, true);
+            },
             child: Text(_group.length == 1 ? 'Aceptar' : 'Aceptar todos'),
           ),
         ],

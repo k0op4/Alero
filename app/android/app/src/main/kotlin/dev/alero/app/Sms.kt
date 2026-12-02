@@ -100,14 +100,24 @@ object Sms {
             if (c.moveToFirst()) (c.getString(0) ?: "").split(' ').mapNotNull { all[it]?.takeIf { a -> a.isNotEmpty() } } else emptyList()
         } ?: emptyList()
 
-    /** Conversations with an unread received message: the thread's own flag goes stale on some phones. Null: unknown. */
+    /** Conversations with an unread received message not answered since: the thread's own flag goes stale on some
+     *  phones, and an answer sent from Alero (or another computer) leaves what it answers unread. Null: unknown. */
     private fun unread(): Set<Long>? = try {
-        val out = HashSet<Long>()
-        fun add(uri: Uri, box: String) = ctx.contentResolver.query(uri, arrayOf("thread_id"), "read = 0 AND $box = 1", null, null)
-            ?.use { c -> while (c.moveToNext()) out.add(c.getLong(0)) }
-        add(Telephony.Sms.CONTENT_URI, Telephony.Sms.TYPE)
-        add(Telephony.Mms.CONTENT_URI, Telephony.Mms.MESSAGE_BOX)
-        out
+        val newest = HashMap<Long, Long>()
+        // MMS dates are in seconds, SMS in milliseconds.
+        fun scan(uri: Uri, where: String, ms: Long, each: (Long, Long) -> Unit) =
+            ctx.contentResolver.query(uri, arrayOf("thread_id", "date"), where, null, null)
+                ?.use { c -> while (c.moveToNext()) each(c.getLong(0), c.getLong(1) * ms) }
+        val received = { t: Long, d: Long -> newest[t] = maxOf(newest[t] ?: 0L, d) }
+        scan(Telephony.Sms.CONTENT_URI, "read = 0 AND ${Telephony.Sms.TYPE} = 1", 1, received)
+        scan(Telephony.Mms.CONTENT_URI, "read = 0 AND ${Telephony.Mms.MESSAGE_BOX} = 1", 1000, received)
+        if (newest.isNotEmpty()) {
+            val ids = newest.keys.joinToString(",")
+            val answered = { t: Long, d: Long -> if (d >= (newest[t] ?: Long.MAX_VALUE)) newest.remove(t) }
+            scan(Telephony.Sms.CONTENT_URI, "${Telephony.Sms.TYPE} = 2 AND thread_id IN ($ids)", 1, answered)
+            scan(Telephony.Mms.CONTENT_URI, "${Telephony.Mms.MESSAGE_BOX} = 2 AND thread_id IN ($ids)", 1000, answered)
+        }
+        newest.keys.toSet()
     } catch (_: Exception) { null }
 
     private fun threads(): JSONArray {

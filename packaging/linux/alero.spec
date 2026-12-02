@@ -49,6 +49,7 @@ update-desktop-database -q /usr/share/applications 2>/dev/null || :
 
 %files
 /usr/bin/alero
+/usr/bin/alero-cli
 /usr/lib/alero
 /usr/lib/udev/rules.d/70-alero-uinput.rules
 /usr/lib/modules-load.d/alero.conf

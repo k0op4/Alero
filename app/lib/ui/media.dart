@@ -98,9 +98,9 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
     }
   }
 
-  /// On the computer always, and on the phone in the Expressive style, the player takes the cover's colors.
+  /// Only the phone's Expressive style takes the cover's colors; the computer keeps the app's neutral card.
   bool get _coverColors =>
-      !isPhone || widget.hub.colorStyle.value == 'expressive';
+      isPhone && widget.hub.colorStyle.value == 'expressive';
 
   /// Expressive style: the player's card and buttons take the cover's colors (a tint over the card, the
   /// cover's primary on the play button). The Alero style keeps the app's own colors.
@@ -455,6 +455,7 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
         inactiveTrackColor: s.onSurface.withValues(alpha: 0.12),
+        thumbColor: s.primary,
       );
       Widget info({required bool center}) => Column(
         crossAxisAlignment: center
@@ -621,8 +622,9 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
                   color: s.onSurfaceVariant,
                 ),
                 Expanded(
+                  // The volume is a bar like every other one; only the song's progress keeps the thin wave.
                   child: SliderTheme(
-                    data: thin,
+                    data: SliderTheme.of(context),
                     child: _glide(
                       _vol ?? m.volume.toDouble(),
                       _vol != null,

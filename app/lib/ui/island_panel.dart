@@ -53,6 +53,20 @@ const _controlNames = <String, (String, IconData)>{
   'clip': ('Portapapeles', FluentIcons.clipboard_arrow_right_24_regular),
 };
 
+/// This computer's controls (PC_CONTROLS in daemon/src/island/ui.rs).
+const _pcControlNames = <String, (String, IconData)>{
+  'wifi': ('Wi-Fi', FluentIcons.wifi_1_24_regular),
+  'bt': ('Bluetooth', FluentIcons.bluetooth_24_regular),
+  'night': ('Luz nocturna', FluentIcons.weather_sunny_low_24_regular),
+  'notifs': ('Notificaciones', FluentIcons.alert_24_regular),
+  'settings': ('Ajustes de Windows', FluentIcons.settings_24_regular),
+  'sync': ('Sincronizar', FluentIcons.arrow_sync_24_regular),
+  'mic': ('Micrófono', FluentIcons.mic_24_regular),
+  'lock': ('Bloquear', FluentIcons.lock_closed_24_regular),
+  'sleep': ('Suspender', FluentIcons.sleep_24_regular),
+  'shot': ('Captura', FluentIcons.screenshot_24_regular),
+};
+
 /// Three rows of four: what fits the island (MAX_CONTROLS in the daemon).
 const _maxControls = 12;
 
@@ -134,153 +148,251 @@ class _IslandPanelState extends State<IslandPanel> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const _Title('Aspecto'),
-                  ColorSwatches(
-                    title: 'Color de fondo',
-                    options: _backgrounds,
-                    value: p.text('color'),
-                    onChanged: (v) => p.set('color', v),
-                  ),
-                  ColorSwatches(
-                    title: 'Color de acento',
-                    options: _accents,
-                    value: p.text('accent'),
-                    onChanged: (v) => p.set('accent', v),
-                  ),
-                  _Pick(
-                    title: 'Tamaño',
-                    child: AleroSegments<int>(
-                      segments: const [
-                        ButtonSegment(value: 85, label: FitLabel('Pequeña')),
-                        ButtonSegment(value: 100, label: FitLabel('Mediana')),
-                        ButtonSegment(value: 125, label: FitLabel('Grande')),
-                      ],
-                      selected: const [85, 100, 125].contains(p.number('scale'))
-                          ? p.number('scale')
-                          : null,
-                      onChanged: (v) => p.set('scale', v),
-                    ),
-                  ),
-                  _Slide(
-                    title: 'Tamaño exacto',
-                    value: p.number('scale'),
-                    min: 75,
-                    max: 150,
-                    suffix: '%',
-                    onChanged: (v) => p.set('scale', v),
-                  ),
-                  _Pick(
-                    title: 'Animaciones',
-                    child: AleroSegments<String>(
-                      segments: const [
-                        ButtonSegment(
-                          value: 'normal',
-                          label: FitLabel('Normales'),
+                  ExpansionTile(
+                    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                    title: const Text('Aspecto'),
+                    leading: const Icon(FluentIcons.color_24_regular, size: 20),
+                    initiallyExpanded: true,
+                    children: [
+                      _Pick(
+                        title: 'Forma',
+                        child: AleroSegments<String>(
+                          segments: const [
+                            ButtonSegment(value: 'notch', label: FitLabel('Notch')),
+                            ButtonSegment(value: 'peek', label: FitLabel('Peek')),
+                            ButtonSegment(value: 'dock', label: FitLabel('Dock')),
+                          ],
+                          selected: p.text('form'),
+                          onChanged: (v) => p.set('form', v),
                         ),
-                        ButtonSegment(value: 'soft', label: FitLabel('Suaves')),
-                        ButtonSegment(value: 'off', label: FitLabel('Ninguna')),
+                      ),
+                      _Hint(switch (p.text('form')) {
+                        'peek' => 'Una línea fina en el borde. La música, los archivos y el pomodoro solo asoman al pasar el ratón; las llamadas siempre.',
+                        'dock' => 'Una píldora que flota justo debajo del borde.',
+                        _ => 'Cuelga del borde superior y crece con lo que pasa.',
+                      }),
+                      _Pick(
+                        title: 'Comportamiento',
+                        child: AleroSegments<String>(
+                          segments: const [
+                            ButtonSegment(value: 'always', label: FitLabel('Siempre')),
+                            ButtonSegment(value: 'smart', label: FitLabel('Smart')),
+                            ButtonSegment(value: 'auto', label: FitLabel('Oculta')),
+                          ],
+                          selected: p.text('behavior'),
+                          onChanged: (v) => p.set('behavior', v),
+                        ),
+                      ),
+                      _Hint(switch (p.text('behavior')) {
+                        'smart' => 'Se aparta cuando hay una ventana debajo y vuelve en el escritorio. Al llevar el ratón al borde aparece siempre.',
+                        'auto' => 'No se ve en reposo: aparece cuando pasa algo o al llevar el ratón al borde.',
+                        _ => 'La forma en reposo está siempre a la vista.',
+                      }),
+                      ColorSwatches(
+                        title: 'Color de fondo',
+                        options: _backgrounds,
+                        value: p.text('color'),
+                        onChanged: (v) => p.set('color', v),
+                      ),
+                      ColorSwatches(
+                        title: 'Color de acento',
+                        options: _accents,
+                        value: p.text('accent'),
+                        onChanged: (v) => p.set('accent', v),
+                      ),
+                      _Pick(
+                        title: 'Tamaño',
+                        child: AleroSegments<int>(
+                          segments: const [
+                            ButtonSegment(value: 85, label: FitLabel('Pequeña')),
+                            ButtonSegment(value: 100, label: FitLabel('Mediana')),
+                            ButtonSegment(value: 125, label: FitLabel('Grande')),
+                          ],
+                          selected: const [85, 100, 125].contains(p.number('scale'))
+                              ? p.number('scale')
+                              : null,
+                          onChanged: (v) => p.set('scale', v),
+                        ),
+                      ),
+                      _Slide(
+                        title: 'Tamaño exacto',
+                        value: p.number('scale'),
+                        min: 75,
+                        max: 150,
+                        suffix: '%',
+                        onChanged: (v) => p.set('scale', v),
+                      ),
+                      _Pick(
+                        title: 'Animaciones',
+                        child: AleroSegments<String>(
+                          segments: const [
+                            ButtonSegment(
+                              value: 'normal',
+                              label: FitLabel('Normales'),
+                            ),
+                            ButtonSegment(value: 'soft', label: FitLabel('Suaves')),
+                            ButtonSegment(value: 'off', label: FitLabel('Ninguna')),
+                          ],
+                          selected: p.text('animation'),
+                          onChanged: (v) => p.set('animation', v),
+                        ),
+                      ),
+                      _Toggle(
+                        title: 'Respetar «reducir animaciones» del sistema',
+                        value: p.flag('respect_reduce_motion'),
+                        onChanged: (v) => p.set('respect_reduce_motion', v),
+                      ),
+                    ],
+                  ),
+                  ExpansionTile(
+                    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                    title: const Text('Cuándo aparece'),
+                    leading: const Icon(FluentIcons.cursor_24_regular, size: 20),
+                    children: [
+                      _Pick(
+                        title: 'Pantalla',
+                        // A popup menu rather than DropdownButton: its route timing is fixed, this one takes the Fluent style.
+                        child: _Monitor(
+                          value: const [-1, 0, 1, 2].contains(p.number('screen'))
+                              ? p.number('screen')
+                              : 0,
+                          onChanged: (v) => p.set('screen', v),
+                        ),
+                      ),
+                      _Slide(
+                        title: 'Ancho de la zona de activación',
+                        value: p.number('zone_width'),
+                        min: 100,
+                        max: 400,
+                        suffix: ' px',
+                        onChanged: (v) => p.set('zone_width', v),
+                      ),
+                      _Slide(
+                        title: 'Espera antes de abrirse',
+                        value: p.number('open_delay_ms'),
+                        min: 0,
+                        max: 500,
+                        step: 10,
+                        suffix: ' ms',
+                        onChanged: (v) => p.set('open_delay_ms', v),
+                      ),
+                      _Slide(
+                        title: 'Espera antes de cerrarse',
+                        value: p.number('close_delay_ms'),
+                        min: 0,
+                        max: 1000,
+                        step: 50,
+                        suffix: ' ms',
+                        onChanged: (v) => p.set('close_delay_ms', v),
+                      ),
+                      _Slide(
+                        title: 'Desplazamiento horizontal',
+                        value: p.number('offset_x'),
+                        min: -300,
+                        max: 300,
+                        step: 5,
+                        suffix: ' px',
+                        onChanged: (v) => p.set('offset_x', v),
+                      ),
+                      _Toggle(
+                        title: 'Ocultar con juegos y apps a pantalla completa',
+                        value: p.flag('hide_fullscreen'),
+                        onChanged: (v) => p.set('hide_fullscreen', v),
+                      ),
+                      if (Platform.isWindows) ...[
+                        _Hotkey(p),
+                        SettingTile(
+                          title: 'Win+A abre la isla',
+                          subtitle: 'En lugar de los ajustes rápidos de Windows. Al apagarlo, Win+A vuelve a ser de Windows.',
+                          trailing: AleroSwitch(
+                            value: p.flag('win_a'),
+                            onChanged: (v) => p.set('win_a', v),
+                            label: tx('Win+A abre la isla'),
+                          ),
+                          onTap: () => p.set('win_a', !p.flag('win_a')),
+                        ),
                       ],
-                      selected: p.text('animation'),
-                      onChanged: (v) => p.set('animation', v),
-                    ),
+                    ],
                   ),
-                  _Toggle(
-                    title: 'Respetar «reducir animaciones» del sistema',
-                    value: p.flag('respect_reduce_motion'),
-                    onChanged: (v) => p.set('respect_reduce_motion', v),
+                  ExpansionTile(
+                    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                    title: const Text('Qué muestra'),
+                    leading: const Icon(FluentIcons.options_24_regular, size: 20),
+                    children: [
+                      for (final e in _moduleNames.entries)
+                        _Toggle(
+                          title: e.value.$1,
+                          icon: e.value.$2,
+                          value: p.module(e.key),
+                          onChanged: (v) => p.setModule(e.key, v),
+                        ),
+                      ArcExpand(
+                        expanded: p.module('controls'),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const _Title('Controles del teléfono'),
+                            _Controls(p, 'controls', _controlNames),
+                            const _Hint(
+                              'Wi-Fi, Bluetooth, Rotación, Bloquear, Compartir internet, las cámaras y Captura aparecen cuando el teléfono tiene la depuración inalámbrica activa.',
+                            ),
+                            ArcExpand(
+                              expanded: p.module('pc'),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  const _Title('Controles de este equipo'),
+                                  _Controls(p, 'pc_tiles', _pcControlNames),
+                                  const _Hint(
+                                    'Son los de la pestaña Control, encima del volumen y el brillo. Estado y Agenda (calendario y pomodoro) tienen la suya: cambia de pestaña con la rueda del ratón.',
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  const _Title('Cuándo aparece'),
-                  _Pick(
-                    title: 'Pantalla',
-                    // A popup menu rather than DropdownButton: its route timing is fixed, this one takes the Fluent style.
-                    child: _Monitor(
-                      value: const [-1, 0, 1, 2].contains(p.number('screen'))
-                          ? p.number('screen')
-                          : 0,
-                      onChanged: (v) => p.set('screen', v),
-                    ),
-                  ),
-                  _Slide(
-                    title: 'Ancho de la zona de activación',
-                    value: p.number('zone_width'),
-                    min: 100,
-                    max: 400,
-                    suffix: ' px',
-                    onChanged: (v) => p.set('zone_width', v),
-                  ),
-                  _Slide(
-                    title: 'Espera antes de abrirse',
-                    value: p.number('open_delay_ms'),
-                    min: 0,
-                    max: 500,
-                    step: 10,
-                    suffix: ' ms',
-                    onChanged: (v) => p.set('open_delay_ms', v),
-                  ),
-                  _Slide(
-                    title: 'Espera antes de cerrarse',
-                    value: p.number('close_delay_ms'),
-                    min: 0,
-                    max: 1000,
-                    step: 50,
-                    suffix: ' ms',
-                    onChanged: (v) => p.set('close_delay_ms', v),
-                  ),
-                  _Slide(
-                    title: 'Desplazamiento horizontal',
-                    value: p.number('offset_x'),
-                    min: -300,
-                    max: 300,
-                    step: 5,
-                    suffix: ' px',
-                    onChanged: (v) => p.set('offset_x', v),
-                  ),
-                  _Toggle(
-                    title: 'Ocultar con juegos y apps a pantalla completa',
-                    value: p.flag('hide_fullscreen'),
-                    onChanged: (v) => p.set('hide_fullscreen', v),
-                  ),
-                  if (Platform.isWindows) _Hotkey(p),
-                  const _Title('Qué muestra'),
-                  for (final e in _moduleNames.entries)
-                    _Toggle(
-                      title: e.value.$1,
-                      icon: e.value.$2,
-                      value: p.module(e.key),
-                      onChanged: (v) => p.setModule(e.key, v),
-                    ),
-                  ArcExpand(
-                    expanded: p.module('controls'),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const _Title('Controles del teléfono'),
-                        _Controls(p),
-                      ],
-                    ),
-                  ),
-                  const _Title('Avisos'),
-                  _Toggle(
-                    title:
-                        'Abrirse sola con llamadas, archivos y notificaciones',
-                    value: p.flag('auto_expand'),
-                    onChanged: (v) => p.set('auto_expand', v),
-                  ),
-                  ArcExpand(
-                    expanded: p.flag('auto_expand'),
-                    child: _Slide(
-                      title: 'Segundos visible',
-                      value: p.number('event_secs'),
-                      min: 3,
-                      max: 15,
-                      suffix: ' s',
-                      onChanged: (v) => p.set('event_secs', v),
-                    ),
-                  ),
-                  _Toggle(
-                    title: 'Sonido en llamadas y archivos entrantes',
-                    value: p.flag('sound'),
-                    onChanged: (v) => p.set('sound', v),
+                  ExpansionTile(
+                    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                    title: const Text('Avisos'),
+                    leading: const Icon(FluentIcons.alert_24_regular, size: 20),
+                    children: [
+                      if (Platform.isWindows)
+                        SettingTile(
+                          title: 'Notificaciones de Windows en la isla',
+                          subtitle: 'Junto a las del teléfono, mientras la isla está abierta. Si Windows no da permiso de lectura a Alero, un botón abre su centro de notificaciones.',
+                          trailing: AleroSwitch(
+                            value: p.flag('win_notifs'),
+                            onChanged: (v) => p.set('win_notifs', v),
+                            label: tx('Notificaciones de Windows en la isla'),
+                          ),
+                          onTap: () => p.set('win_notifs', !p.flag('win_notifs')),
+                        ),
+                      _Toggle(
+                        title:
+                            'Abrirse sola con llamadas, archivos y notificaciones',
+                        value: p.flag('auto_expand'),
+                        onChanged: (v) => p.set('auto_expand', v),
+                      ),
+                      ArcExpand(
+                        expanded: p.flag('auto_expand'),
+                        child: _Slide(
+                          title: 'Segundos visible',
+                          value: p.number('event_secs'),
+                          min: 3,
+                          max: 15,
+                          suffix: ' s',
+                          onChanged: (v) => p.set('event_secs', v),
+                        ),
+                      ),
+                      _Toggle(
+                        title: 'Sonido en llamadas y archivos entrantes',
+                        value: p.flag('sound'),
+                        onChanged: (v) => p.set('sound', v),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -302,6 +414,22 @@ class _Title extends StatelessWidget {
     child: Text(
       tx(text),
       style: Theme.of(context).textTheme.labelLarge
+          ?.copyWith(color: context.pal.muted),
+    ),
+  );
+}
+
+/// A line that explains the control above it.
+class _Hint extends StatelessWidget {
+  const _Hint(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(Gap.xs, 0, Gap.xs, Gap.s),
+    child: Text(
+      text,
+      style: Theme.of(context).textTheme.bodySmall
           ?.copyWith(color: context.pal.muted),
     ),
   );
@@ -561,17 +689,21 @@ class _Hotkey extends StatefulWidget {
 
 /// Which phone controls the island shows and in what order: drag to move, switch to show or hide.
 class _Controls extends StatelessWidget {
-  const _Controls(this.p);
+  const _Controls(this.p, this.pref, this.names);
   final IslandPrefs p;
+
+  /// The setting it writes, and the controls it offers.
+  final String pref;
+  final Map<String, (String, IconData)> names;
 
   @override
   Widget build(BuildContext context) {
     final shown = p
-        .text('controls')
+        .text(pref)
         .split(',')
-        .where(_controlNames.containsKey)
+        .where(names.containsKey)
         .toList();
-    final all = ordered(_controlNames.keys.toList(), shown, const {});
+    final all = ordered(names.keys.toList(), shown, const {});
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: Gap.s),
       child: Column(
@@ -588,8 +720,8 @@ class _Controls extends StatelessWidget {
           const SizedBox(height: Gap.s),
           OrderList(
             order: all,
-            names: {for (final e in _controlNames.entries) e.key: e.value.$1},
-            icons: {for (final e in _controlNames.entries) e.key: e.value.$2},
+            names: {for (final e in names.entries) e.key: e.value.$1},
+            icons: {for (final e in names.entries) e.key: e.value.$2},
             hidden: all.where((k) => !shown.contains(k)).toSet(),
             onChanged: (order, hidden) {
               final next = order.where((k) => !hidden.contains(k)).toList();
@@ -606,14 +738,8 @@ class _Controls extends StatelessWidget {
                 );
                 return;
               }
-              p.set('controls', next.join(','));
+              p.set(pref, next.join(','));
             },
-          ),
-          const SizedBox(height: Gap.s),
-          Text(
-            'Wi-Fi, Bluetooth, Rotación, Bloquear, Compartir internet, las cámaras y Captura aparecen cuando el teléfono tiene la depuración inalámbrica activa.',
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: context.pal.muted),
           ),
         ],
       ),

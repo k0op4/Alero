@@ -9,6 +9,7 @@ import 'package:flutter/physics.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../device_image.dart';
+import '../haptic.dart';
 import '../remote.dart';
 import 'theme.dart';
 import 'qollqe_motion.dart';
@@ -488,7 +489,12 @@ class _MorphButtonState extends State<MorphButton> {
             onTapDown: (_) => setState(() => _down = true),
             onTapCancel: () => setState(() => _down = false),
             onTapUp: (_) => setState(() => _down = false),
-            onTap: widget.onPressed,
+            onTap: widget.onPressed == null
+                ? null
+                : () {
+                    Haptic.tap();
+                    widget.onPressed!();
+                  },
             child: AnimatedContainer(
               duration: motion(context, Spring.fast.settle),
               curve: Spring.fast,

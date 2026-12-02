@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../app_info.dart';
+import '../haptic.dart';
 import '../hub.dart';
 import '../native.dart';
 import 'shell.dart';
@@ -146,7 +147,12 @@ class _AleroSegmentsState<T> extends State<AleroSegments<T>> {
             ),
             child: QollqePress(
               radius: _inner,
-              onTap: enabled ? () => widget.onChanged!(seg.value) : null,
+              onTap: enabled
+                  ? () {
+                      if (!chosen) Haptic.tick();
+                      widget.onChanged!(seg.value);
+                    }
+                  : null,
               child: TweenAnimationBuilder<Color?>(
                 tween: ColorTween(end: fg),
                 duration: fade,
@@ -276,14 +282,23 @@ class _Seed extends StatelessWidget {
   }
 }
 
-final _appearanceKey = GlobalKey();
-
 /// Set before opening Ajustes to land on Apariencia (Inicio › Personalizar › Tema y apariencia).
 final showAppearance = ValueNotifier(false);
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen(this.hub, {super.key});
   final Hub hub;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  Hub get hub => widget.hub;
+  String category = 'General';
+
+  /// The last change went to a chip further right, so the content slides in from that side.
+  bool _forward = true;
 
   /// The engine reports `local address: <ip>` among its diagnostics.
   String get _ip => hub.diagnostics
@@ -367,19 +382,9 @@ class SettingsScreen extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final s = Theme.of(context).colorScheme;
     const gap = SizedBox(height: Gap.l, width: Gap.l);
-    final wide = MediaQuery.sizeOf(context).width >= 1180;
     if (showAppearance.value) {
       showAppearance.value = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final c = _appearanceKey.currentContext;
-        if (c != null) {
-          Scrollable.ensureVisible(
-            c,
-            duration: const Duration(milliseconds: 350),
-            curve: Curves.easeOutCubic,
-          );
-        }
-      });
+      category = 'Apariencia';
     }
 
     final device = Panel(
@@ -432,6 +437,36 @@ class SettingsScreen extends StatelessWidget {
             ),
             onTap: hub.openDownloads,
           ),
+        ],
+      ),
+    );
+
+    final cues = Panel(
+      title: isPhone ? 'Sonidos y vibración' : 'Sonidos',
+      icon: FluentIcons.speaker_2_24_regular,
+      child: Column(
+        children: [
+          SettingTile(
+            title: 'Sonidos de transferencias',
+            subtitle: 'Suaves, al enviar, al recibir y si algo falla. Siguen el volumen del sistema.',
+            trailing: AleroSwitch(
+              value: hub.sounds,
+              onChanged: (on) => hub.setCues(sounds: on),
+              label: tx('Sonidos de transferencias'),
+            ),
+            onTap: () => hub.setCues(sounds: !hub.sounds),
+          ),
+          if (isPhone)
+            SettingTile(
+              title: 'Vibración',
+              subtitle: 'Al terminar una transferencia y al tocar los controles de Alero.',
+              trailing: AleroSwitch(
+                value: Haptic.on,
+                onChanged: (on) => hub.setCues(haptics: on),
+                label: tx('Vibración'),
+              ),
+              onTap: () => hub.setCues(haptics: !Haptic.on),
+            ),
         ],
       ),
     );
@@ -666,132 +701,129 @@ class SettingsScreen extends StatelessWidget {
           )
         : null;
 
-    final look = KeyedSubtree(
-      key: _appearanceKey,
-      child: Panel(
-        title: 'Apariencia',
-        icon: FluentIcons.color_24_regular,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: Gap.s),
-              child: AleroSegments<String>(
-                segments: const [
-                  ButtonSegment(
-                    value: 'system',
-                    label: FitLabel('Sistema'),
-                    icon: Icon(FluentIcons.brightness_high_24_regular, size: 18),
-                  ),
-                  ButtonSegment(
-                    value: 'light',
-                    label: FitLabel('Claro'),
-                    icon: Icon(FluentIcons.weather_sunny_24_regular, size: 18),
-                  ),
-                  ButtonSegment(
-                    value: 'dark',
-                    label: FitLabel('Oscuro'),
-                    icon: Icon(FluentIcons.dark_theme_24_regular, size: 18),
-                  ),
-                ],
-                selected: hub.theme,
-                onChanged: hub.setTheme,
-              ),
-            ),
-            // Material 3 Expressive's color style is an Android choice; Windows and Linux keep Alero's identity.
-            if (isPhone) ...[
-            Padding(
-              padding: const EdgeInsets.only(top: Gap.xs, bottom: Gap.xs),
-              child: Text('Estilo de color', style: t.titleSmall),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: Gap.xs),
-              child: AleroSegments<String>(
-                segments: const [
-                  ButtonSegment(value: 'alero', label: FitLabel('Alero')),
-                  ButtonSegment(
-                    value: 'expressive',
-                    label: FitLabel('Expressive'),
-                  ),
-                ],
-                selected: hub.colorStyle.value,
-                onChanged: hub.setColorStyle,
-              ),
-            ),
-            ArcExpand(
-              expanded: hub.colorStyle.value == 'expressive',
-              child: _SeedPicker(hub),
-            ),
-            ] else ...[
-              // The computer: Alero's identity with a background tint and an accent of the user's choice.
-              ColorSwatches(
-                title: 'Color de fondo',
-                options: const [
-                  ('', 'Alero'),
-                  ('#2563EB', 'Azul'),
-                  ('#2E9D5B', 'Verde'),
-                  ('#C2414B', 'Coral'),
-                  ('#E0A030', 'Ámbar'),
-                  ('#8E5CD9', 'Violeta'),
-                ],
-                value: hub.bgColor.value,
-                onChanged: hub.setBgColor,
-                fallback: s.surfaceContainerHigh,
-              ),
-              ColorSwatches(
-                title: 'Color de acento',
-                options: const [
-                  ('', 'Alero'),
-                  ('#8AB4F8', 'Azul'),
-                  ('#81C995', 'Verde'),
-                  ('#F28B82', 'Coral'),
-                  ('#FDD663', 'Ámbar'),
-                  ('#C58AF9', 'Violeta'),
-                ],
-                value: hub.accentColor.value,
-                onChanged: hub.setAccentColor,
-                fallback: s.onSurface,
-              ),
-            ],
-            // Named in both languages on purpose: it has to be findable whichever one the app is in now.
-            Padding(
-              padding: const EdgeInsets.only(top: Gap.xs, bottom: Gap.xs),
-              child: Text('Idioma / Language', style: t.titleSmall),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: Gap.s),
-              child: AleroSegments<String>(
-                segments: const [
-                  ButtonSegment(value: 'system', label: FitLabel('Sistema')),
-                  ButtonSegment(value: 'es', label: FitLabel('Español')),
-                  ButtonSegment(value: 'en', label: FitLabel('English')),
-                ],
-                selected: L10n.instance.pref,
-                onChanged: hub.setLanguage,
-              ),
-            ),
-            SettingTile(
-              title: 'Modo AMOLED',
-              subtitle: 'Negro puro como fondo del tema oscuro. Ahorra batería en pantallas OLED. Solo se nota cuando el tema oscuro está en uso.',
-              trailing: ValueListenableBuilder(
-                valueListenable: hub.amoled,
-                builder: (_, on, _) => AleroSwitch(
-                  value: on,
-                  onChanged: hub.setAmoled,
-                  label: tx('Modo AMOLED'),
+    final look = Panel(
+      title: 'Apariencia',
+      icon: FluentIcons.color_24_regular,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: Gap.s),
+            child: AleroSegments<String>(
+              segments: const [
+                ButtonSegment(
+                  value: 'system',
+                  label: FitLabel('Sistema'),
+                  icon: Icon(FluentIcons.brightness_high_24_regular, size: 18),
                 ),
-              ),
-              onTap: () => hub.setAmoled(!hub.amoled.value),
+                ButtonSegment(
+                  value: 'light',
+                  label: FitLabel('Claro'),
+                  icon: Icon(FluentIcons.weather_sunny_24_regular, size: 18),
+                ),
+                ButtonSegment(
+                  value: 'dark',
+                  label: FitLabel('Oscuro'),
+                  icon: Icon(FluentIcons.dark_theme_24_regular, size: 18),
+                ),
+              ],
+              selected: hub.theme,
+              onChanged: hub.setTheme,
             ),
-            const SizedBox(height: Gap.xs),
-            Text(
-              isPhone && hub.colorStyle.value == 'expressive'
-                  ? 'Paleta tonal de Material 3 Expressive, del fondo de pantalla o del color que elijas. El reproductor toma el color de la carátula. Formas, iconos y animaciones no cambian.'
-                  : 'Identidad monocroma de Alero: el mismo aspecto en Windows y Android, con el color reservado al estado (conectado, avisos, errores).',
-              style: t.bodySmall?.copyWith(color: s.onSurfaceVariant),
+          ),
+          // Material 3 Expressive's color style is an Android choice; Windows and Linux keep Alero's identity.
+          if (isPhone) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: Gap.xs, bottom: Gap.xs),
+            child: Text('Estilo de color', style: t.titleSmall),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: Gap.xs),
+            child: AleroSegments<String>(
+              segments: const [
+                ButtonSegment(value: 'alero', label: FitLabel('Alero')),
+                ButtonSegment(
+                  value: 'expressive',
+                  label: FitLabel('Expressive'),
+                ),
+              ],
+              selected: hub.colorStyle.value,
+              onChanged: hub.setColorStyle,
+            ),
+          ),
+          ArcExpand(
+            expanded: hub.colorStyle.value == 'expressive',
+            child: _SeedPicker(hub),
+          ),
+          ] else ...[
+            // The computer: Alero's identity with a background tint and an accent of the user's choice.
+            ColorSwatches(
+              title: 'Color de fondo',
+              options: const [
+                ('', 'Alero'),
+                ('#2563EB', 'Azul'),
+                ('#2E9D5B', 'Verde'),
+                ('#C2414B', 'Coral'),
+                ('#E0A030', 'Ámbar'),
+                ('#8E5CD9', 'Violeta'),
+              ],
+              value: hub.bgColor.value,
+              onChanged: hub.setBgColor,
+              fallback: s.surfaceContainerHigh,
+            ),
+            ColorSwatches(
+              title: 'Color de acento',
+              options: const [
+                ('', 'Alero'),
+                ('#8AB4F8', 'Azul'),
+                ('#81C995', 'Verde'),
+                ('#F28B82', 'Coral'),
+                ('#FDD663', 'Ámbar'),
+                ('#C58AF9', 'Violeta'),
+              ],
+              value: hub.accentColor.value,
+              onChanged: hub.setAccentColor,
+              fallback: s.onSurface,
             ),
           ],
-        ),
+          // Named in both languages on purpose: it has to be findable whichever one the app is in now.
+          Padding(
+            padding: const EdgeInsets.only(top: Gap.xs, bottom: Gap.xs),
+            child: Text('Idioma / Language', style: t.titleSmall),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: Gap.s),
+            child: AleroSegments<String>(
+              segments: const [
+                ButtonSegment(value: 'system', label: FitLabel('Sistema')),
+                ButtonSegment(value: 'es', label: FitLabel('Español')),
+                ButtonSegment(value: 'en', label: FitLabel('English')),
+              ],
+              selected: L10n.instance.pref,
+              onChanged: hub.setLanguage,
+            ),
+          ),
+          SettingTile(
+            title: 'Modo AMOLED',
+            subtitle: 'Negro puro como fondo del tema oscuro. Ahorra batería en pantallas OLED. Solo se nota cuando el tema oscuro está en uso.',
+            trailing: ValueListenableBuilder(
+              valueListenable: hub.amoled,
+              builder: (_, on, _) => AleroSwitch(
+                value: on,
+                onChanged: hub.setAmoled,
+                label: tx('Modo AMOLED'),
+              ),
+            ),
+            onTap: () => hub.setAmoled(!hub.amoled.value),
+          ),
+          const SizedBox(height: Gap.xs),
+          Text(
+            isPhone && hub.colorStyle.value == 'expressive'
+                ? 'Paleta tonal de Material 3 Expressive, del fondo de pantalla o del color que elijas. El reproductor toma el color de la carátula. Formas, iconos y animaciones no cambian.'
+                : 'Identidad monocroma de Alero: el mismo aspecto en Windows y Android, con el color reservado al estado (conectado, avisos, errores).',
+            style: t.bodySmall?.copyWith(color: s.onSurfaceVariant),
+          ),
+        ],
       ),
     );
 
@@ -854,7 +886,7 @@ class SettingsScreen extends StatelessWidget {
         : null;
 
     // Alero Island: the overlay of the desktop app (the phone has no such thing).
-    final island = Native.pc ? IslandPanel(hub) : null;
+    final island = !isPhone && Native.pc ? IslandPanel(hub) : null;
 
     final about = Panel(
       title: 'Acerca de Alero',
@@ -944,69 +976,100 @@ class SettingsScreen extends StatelessWidget {
       ),
     );
 
+    final sections = <String, (IconData, List<Widget>)>{
+      'General': (FluentIcons.settings_24_regular, [device, receive, cues]),
+      'Apariencia': (FluentIcons.color_24_regular, [look]),
+      if (island != null)
+        'Alero Island': (FluentIcons.arrow_maximize_24_regular, [island]),
+      'Acceso entre dispositivos': (
+        FluentIcons.phone_key_24_regular,
+        [?remote, ?files, ?sms, ?calls],
+      ),
+      if (phone != null)
+        'Seguridad y permisos': (FluentIcons.shield_24_regular, [phone, ?perms]),
+      'Acerca de y diagnóstico': (FluentIcons.info_24_regular, [about, diag]),
+    };
+    void select(String next) => setState(() {
+      final keys = sections.keys.toList();
+      _forward = keys.indexOf(next) >= keys.indexOf(category);
+      category = next;
+    });
+    if (!sections.containsKey(category)) category = 'General';
+    final panels = sections[category]!.$2;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, panel) in panels.indexed) ...[if (i > 0) gap, panel],
+      ],
+    );
     return ScreenFrame(
       title: 'Ajustes',
-      children: wide
-          ? [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      children: [
-                        device,
-                        gap,
-                        receive,
-                        gap,
-                        ?phone,
-                        if (phone != null) gap,
-                        ?files,
-                        if (files != null) gap,
-                        ?sms,
-                        if (sms != null) gap,
-                        ?calls,
-                        if (calls != null) gap,
-                        ?perms,
+      revealEach: false,
+      children: [
+        LayoutBuilder(builder: (context, box) {
+          if (box.maxWidth < 760 * MediaQuery.textScalerOf(context).scale(1)) {
+            // Narrow: a row of chips that slides sideways; one tap changes the category without leaving the page.
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  clipBehavior: Clip.none,
+                  child: Row(
+                    children: [
+                      for (final (i, section) in sections.entries.indexed) ...[
+                        if (i > 0) const SizedBox(width: Gap.s),
+                        ChoiceChip(
+                          avatar: Icon(section.value.$1, size: 18),
+                          label: Text(section.key),
+                          showCheckmark: false,
+                          selected: section.key == category,
+                          onSelected: (_) => select(section.key),
+                        ),
                       ],
-                    ),
+                    ],
                   ),
-                  gap,
-                  Expanded(
-                    child: Column(
-                      children: [
-                        look,
-                        gap,
-                        ?remote,
-                        if (remote != null) gap,
-                        ?island,
-                        if (island != null) gap,
-                        diag,
-                        gap,
-                        about,
-                      ],
-                    ),
+                ),
+                gap,
+                MotionSwitch(
+                  forward: _forward,
+                  alignment: Alignment.topCenter,
+                  child: KeyedSubtree(key: ValueKey(category), child: content),
+                ),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 224,
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(Gap.s),
+                    child: Column(children: [
+                      for (final section in sections.entries)
+                        ListTile(
+                          leading: Icon(section.value.$1, size: 20),
+                          title: Text(section.key),
+                          selected: section.key == category,
+                          selectedTileColor: s.secondaryContainer,
+                          selectedColor: s.onSecondaryContainer,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          onTap: () => select(section.key),
+                        ),
+                    ]),
                   ),
-                ],
+                ),
               ),
-            ]
-          : [
-              device,
               gap,
-              receive,
-              gap,
-              if (phone != null) ...[phone, gap],
-              if (files != null) ...[files, gap],
-              if (sms != null) ...[sms, gap],
-              if (calls != null) ...[calls, gap],
-              look,
-              gap,
-              if (remote != null) ...[remote, gap],
-              if (island != null) ...[island, gap],
-              if (perms != null) ...[perms, gap],
-              diag,
-              gap,
-              about,
+              Expanded(child: content),
             ],
+          );
+        }),
+      ],
     );
   }
 }

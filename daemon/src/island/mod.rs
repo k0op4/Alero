@@ -15,7 +15,10 @@ mod mosaic;
 pub mod motion;
 pub mod pc;
 pub mod run;
+pub mod stats;
+pub mod tools;
 pub mod ui;
+pub mod winctl;
 
 #[cfg(windows)]
 mod win;
@@ -110,6 +113,18 @@ impl Exec for EngineExec {
             Cmd::PcVolume(v) => {
                 crate::sys::set_volume(v);
             }
+            // Without a phone: every paired one is looked for again, now.
+            Cmd::Sync => {
+                let mine: Vec<_> = self.engine.peers().into_iter().filter(|p| p.trusted).collect();
+                if mine.is_empty() {
+                    return Some((false, t("Ningún dispositivo vinculado", "No paired device").into(), t("Abre Alero para vincular uno", "Open Alero to pair one").into()));
+                }
+                let failed = mine.iter().filter(|p| p.state != pb_core::engine::PeerState::Connected).filter_map(|p| self.engine.connect(&p.id).err()).next();
+                return Some(match failed {
+                    Some(e) => (false, t("No se pudo sincronizar", "Could not sync").into(), e),
+                    None => (true, t("Buscando tus dispositivos", "Looking for your devices").into(), t("Se conectarán en cuanto respondan", "They connect as soon as they answer").into()),
+                });
+            }
             Cmd::NotifRead(key) => return self.send(&ctx.target, "pb.x.notif.action", json!({"key": key, "action": "read"})),
             Cmd::NotifReply { key, text } => {
                 let request = format!("island-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
@@ -124,6 +139,7 @@ impl Exec for EngineExec {
                 return Some((true, t("Archivo descartado", "File discarded").into(), t("Solo se borró la copia del ordenador", "Only the computer's copy was deleted").into()));
             }
             // run.rs carries these out itself.
+            Cmd::Chime | Cmd::AskPc | Cmd::PcSet(..) | Cmd::PcBrightness(_) | Cmd::PcSettings(_) | Cmd::WinDismiss(_) | Cmd::WinClear | Cmd::WinCenter | Cmd::WinOpen(_) => {}
             Cmd::Beep | Cmd::Adb { .. } | Cmd::AskPcVolume | Cmd::PcMute { .. } | Cmd::PcPower(_) | Cmd::PcShot | Cmd::Lyrics { .. } | Cmd::SaveLyrics(_) | Cmd::Keyboard(_) | Cmd::Thumb { .. } | Cmd::BatchThumb { .. } => {}
         }
         None

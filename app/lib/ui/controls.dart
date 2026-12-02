@@ -1016,34 +1016,47 @@ class _VolumeState extends State<_Volume> {
   double? _drag;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Tooltip(
-        message: tx(widget.label),
-        child: Icon(widget.icon, size: 20, semanticLabel: widget.label),
-      ),
-      Expanded(
-        child: Slider(
-          value: (_drag ?? widget.value.clamp(0, widget.max).toDouble()),
-          max: widget.max.toDouble(),
-          divisions: widget.max > 0 ? widget.max : null,
-          label: '${(_drag ?? widget.value).round()}',
-          onChanged: (v) => setState(() => _drag = v),
-          onChangeEnd: (v) {
-            widget.onChanged(v.round());
-            setState(() => _drag = null);
-          },
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: Gap.s),
+    child: Row(
+      children: [
+        Tooltip(
+          message: tx(widget.label),
+          child: Icon(
+            widget.icon,
+            size: 18,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            semanticLabel: widget.label,
+          ),
         ),
-      ),
-      SizedBox(
-        width: 44,
-        child: Text(
-          '${(_drag ?? widget.value).round()}/${widget.max}',
-          textAlign: TextAlign.end,
-          style: Theme.of(context).textTheme.labelSmall
-              ?.copyWith(fontFeatures: tabular),
+        const SizedBox(width: Gap.s),
+        Expanded(
+          child: Slider(
+            value: (_drag ?? widget.value.clamp(0, widget.max).toDouble()),
+            max: widget.max.toDouble(),
+            divisions: widget.max > 0 ? widget.max : null,
+            label: _percent,
+            onChanged: (v) => setState(() => _drag = v),
+            onChangeEnd: (v) {
+              widget.onChanged(v.round());
+              setState(() => _drag = null);
+            },
+          ),
         ),
-      ),
-    ],
+        SizedBox(
+          width: 44,
+          child: Text(
+            _percent,
+            textAlign: TextAlign.end,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              fontFeatures: tabular,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    ),
   );
+
+  String get _percent => widget.max > 0 ? '${((_drag ?? widget.value) * 100 / widget.max).round()}%' : '';
 }

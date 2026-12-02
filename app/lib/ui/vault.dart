@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart' hide Icon, Text;
 import 'package:flutter/services.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
@@ -30,6 +32,24 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
   List<VaultEntry> _items = const [];
   bool _busy = false, _loading = false;
   String? _error;
+
+  /// Originals that are still outside the vault: said until the next action.
+  String? _notice;
+
+  /// Left while busy: the vault locks when the work ends.
+  bool _left = false;
+
+  /// A system screen of our own is on top (a picker, the fingerprint): the vault was not left.
+  bool _ours = false;
+
+  Future<T> _asking<T>(Future<T> Function() f) async {
+    _ours = true;
+    try {
+      return await f();
+    } finally {
+      _ours = false;
+    }
+  }
 
   /// Nothing is read or shown until the owner proves who they are, every time the vault is opened.
   bool _unlocked = false;
@@ -63,9 +83,15 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
   /// fingerprint prompt of our own is on top.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_busy) return;
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
+    if (_ours) return;
+    // Not `hidden` on a phone: coming back from a picker passes through it too.
+    if (state ==
+        (isPhone ? AppLifecycleState.paused : AppLifecycleState.hidden)) {
+      // Windows' key is needed by the work in hand: there it locks when that ends.
+      if (_busy && !isPhone) {
+        _left = true;
+        return;
+      }
       _lock();
       if (mounted) setState(() {});
     }
@@ -89,7 +115,7 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
     var ok = false;
     try {
       if (isPhone) {
-        ok = await Native.authenticate();
+        ok = await _asking(Native.authenticate);
         if (!ok) error = 'No se confirmó tu identidad.';
       } else if (_hasKey == true) {
         ok = await _vault.unlock(_key.text);
@@ -126,7 +152,12 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           _items = items;
-          _error = null;
+          _error = _vault.unreadable == 0
+              ? null
+              : tr(
+                  'No se pudieron abrir {} elementos. Siguen cifrados en este dispositivo; no se eliminó ninguno.',
+                  [_vault.unreadable],
+                );
         });
       }
     } catch (_) {
@@ -144,11 +175,11 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _error = null;
+      _error = _notice = null;
     });
     try {
       await work();
-      await _refresh();
+      if (_unlocked) await _refresh();
     } catch (e) {
       if (mounted) {
         setState(
@@ -156,7 +187,13 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          if (_left) _lock();
+          _left = false;
+        });
+      }
     }
   }
 
@@ -230,30 +267,117 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _importFiles() => _act(() async {
-    final picked = await Native.pickFiles();
-    for (final item in picked) {
-      Uint8List bytes;
-      try {
-        if (item.fd case final int fd) {
-          bytes = await Native.readVaultPicked(fd);
-        } else {
-          final file = File(item.path);
-          if (await file.length() > VaultStore.maxFileBytes) {
-            throw const FormatException(
-              'Archivo demasiado grande (máximo 8 MB).',
-            );
-          }
-          bytes = await file.readAsBytes();
-        }
-      } finally {
+    final picked = await _asking(Native.pickFiles);
+    try {
+      if (picked.isEmpty || !mounted || !await _confirmMove(picked)) return;
+      if (isPhone) await _asking(Native.vaultPrepare);
+      final done = isPhone ? await _moveBlobs(picked) : await _moveFiles(picked);
+      if (!mounted) return;
+      setState(() {
+        _notice = [
+          if (done.failed.isNotEmpty)
+            tr('No se guardaron (siguen donde estaban): {}.', [
+              done.failed.map(_nameOf).join(', '),
+            ]),
+          if (done.kept.isNotEmpty)
+            tr(
+              'Guardados, pero el original SIGUE en el dispositivo; bórralo tú: {}.',
+              [done.kept.map(_nameOf).join(', ')],
+            ),
+        ].join('\n');
+      });
+    } finally {
+      for (final item in picked) {
         if (item.fd case final int fd) Native.closeFd(fd);
       }
-      await _vault.saveFile(
-        item.name ?? item.path.split(Platform.pathSeparator).last,
-        bytes,
-      );
     }
   });
+
+  static String _nameOf(Picked p) =>
+      p.name ?? p.path.split(Platform.pathSeparator).last;
+
+  Future<({int moved, List<Picked> failed, List<Picked> kept})> _moveBlobs(
+    List<Picked> picked,
+  ) => moveIn<Picked, ({VaultEntry entry, bool whole})>(
+    picked,
+    keep: (p) => _vault.saveBlob(_nameOf(p), p.fd!),
+    check: (_, e) async => e.whole && await _vault.verifyBlob(e.entry.id),
+    erase: (all) async {
+      final left = await _asking(
+        () => Native.vaultErase([for (final e in all) e.entry.id]),
+      );
+      return [
+        for (final e in all)
+          if (left.contains(e.entry.id)) e,
+      ];
+    },
+  );
+
+  Future<({int moved, List<Picked> failed, List<Picked> kept})> _moveFiles(
+    List<Picked> picked,
+  ) => moveIn<Picked, (String, VaultEntry)>(
+    picked,
+    keep: (p) async {
+      final file = File(p.path);
+      if (await file.length() > VaultStore.maxFileBytes) {
+        throw const FormatException('Archivo demasiado grande (máximo 8 MB).');
+      }
+      return (
+        p.path,
+        await _vault.saveFile(_nameOf(p), await file.readAsBytes()),
+      );
+    },
+    // What the vault gives back is what the file holds now.
+    check: (p, e) async => listEquals(
+      (await _vault.reread(e.$2.id)).fileBytes,
+      await File(p.path).readAsBytes(),
+    ),
+    erase: (all) async {
+      final left = <(String, VaultEntry)>[];
+      for (final e in all) {
+        try {
+          // Through a link only the link would go; and what changed meanwhile is not what was kept.
+          if (await FileSystemEntity.isLink(e.$1) ||
+              !listEquals(e.$2.fileBytes, await File(e.$1).readAsBytes())) {
+            left.add(e);
+            continue;
+          }
+          await File(e.$1).delete();
+        } catch (_) {
+          left.add(e);
+        }
+      }
+      return left;
+    },
+  );
+
+  Future<bool> _confirmMove(List<Picked> picked) async =>
+      await showAleroDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+            picked.length == 1
+                ? 'Mover a la bóveda'
+                : tr('Mover {} archivos a la bóveda', [picked.length]),
+          ),
+          content: Text(
+            isPhone
+                ? 'Se cifran, se comprueba que la copia está completa y entonces se borran del teléfono, también de la galería. Desde ese momento la única copia es la de la bóveda: si desinstalas Alero o borras sus datos, se pierde. Las copias de Google Fotos u otra nube no se tocan: bórralas allí.'
+                : 'Se cifran, se comprueba que la copia está completa y entonces se borran de este equipo, sin pasar por la Papelera. Desde ese momento la única copia es la de la bóveda: si olvidas la clave o pierdes tu cuenta de Windows, se pierde. Las copias de OneDrive u otra nube no se tocan: bórralas allí. Máximo 8 MB por archivo.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Mover y borrar'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
 
   Future<void> _export(VaultEntry entry) async {
     final confirmed = await showAleroDialog<bool>(
@@ -279,7 +403,14 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
     if (confirmed != true) return;
     await _act(() async {
       final filename = entry.name.replaceAll(RegExp(r'[\\/]'), '_');
-      if (isPhone) {
+      if (entry.isBlob) {
+        await Native.vaultExport(
+          entry.id,
+          entry.key,
+          filename.isEmpty ? 'archivo' : filename,
+          entry.mime,
+        );
+      } else if (isPhone) {
         final root = await getApplicationSupportDirectory();
         final dir = await Directory('${root.path}/incoming')
             .create(recursive: true);
@@ -289,22 +420,51 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
         await file.writeAsBytes(entry.fileBytes, flush: true);
         await Native.publish(file.path);
       } else {
-        final location = await getSaveLocation(suggestedName: filename);
+        final location = await _asking(
+          () => getSaveLocation(suggestedName: filename),
+        );
         if (location == null) return;
         await File(location.path).writeAsBytes(entry.fileBytes, flush: true);
       }
     });
   }
 
-  static bool _isPicture(VaultEntry e) =>
-      !e.isNote &&
-      RegExp(
-        r'\.(jpe?g|png|gif|webp|bmp)$',
-        caseSensitive: false,
-      ).hasMatch(e.name);
+  Future<void> _openEntry(VaultEntry entry) async {
+    if (entry.isNote) return _note(entry);
+    if (entry.isVideo) return _play(entry);
+    if (!entry.isPicture) return _export(entry);
+    Uint8List? bytes;
+    await _act(() async {
+      bytes = entry.isBlob
+          ? await Native.vaultRead(entry.id, entry.key)
+          : entry.fileBytes;
+    });
+    if (bytes != null && mounted && _unlocked) await _view(entry, bytes!);
+  }
+
+  Future<void> _play(VaultEntry entry) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = _notice = null;
+    });
+    var how = 'failed';
+    try {
+      how = await _asking(() => Native.vaultPlay(entry.id, entry.key));
+    } catch (_) {
+      // said below
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      // Left for another app while it played: as if the vault itself had been left.
+      if (how == 'left') _lock();
+      if (how == 'failed') _error = 'Este vídeo no se puede reproducir aquí. Puedes exportarlo.';
+    });
+  }
 
   /// A protected picture is looked at here, decrypted in memory only; nothing is written outside the vault.
-  Future<void> _view(VaultEntry entry) => showAleroDialog<void>(
+  Future<void> _view(VaultEntry entry, Uint8List bytes) => showAleroDialog<void>(
     context: context,
     builder: (ctx) => Dialog(
       child: Padding(
@@ -318,7 +478,7 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
                 child: InteractiveViewer(
                   maxScale: 6,
                   child: Image.memory(
-                    entry.fileBytes,
+                    bytes,
                     fit: BoxFit.contain,
                     semanticLabel: entry.name,
                   ),
@@ -464,6 +624,13 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// The small picture of a blob, or an older photo itself.
+  static Uint8List? _preview(VaultEntry e) => e.isBlob
+      ? (e.thumb.isEmpty ? null : base64Decode(e.thumb))
+      : e.isPicture
+      ? e.fileBytes
+      : null;
+
   Future<void> _delete(VaultEntry entry) async {
     final ok = await showAleroDialog<bool>(
       context: context,
@@ -564,6 +731,22 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
                               ),
                       ),
                       Presence(
+                        child: (_notice ?? '').isEmpty
+                            ? null
+                            : Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
+                                child: Semantics(
+                                  liveRegion: true,
+                                  child: Text(
+                                    _notice!,
+                                    style: TextStyle(color: color.error),
+                                  ),
+                                ),
+                              ),
+                      ),
+                      Presence(
                         child: _loading || _busy
                             ? const LinearProgressIndicator()
                             : null,
@@ -584,21 +767,15 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
                             Card(
                               key: ValueKey(entry.id),
                               child: QollqePress(
-                                onTap: _busy
-                                    ? null
-                                    : entry.isNote
-                                    ? () => _note(entry)
-                                    : _isPicture(entry)
-                                    ? () => _view(entry)
-                                    : () => _export(entry),
+                                onTap: _busy ? null : () => _openEntry(entry),
                                 child: ListTile(
-                                  leading: _isPicture(entry)
+                                  leading: _preview(entry) != null
                                       ? ClipRRect(
                                           borderRadius: BorderRadius.circular(
                                             8,
                                           ),
                                           child: Image.memory(
-                                            entry.fileBytes,
+                                            _preview(entry)!,
                                             width: 44,
                                             height: 44,
                                             fit: BoxFit.cover,
@@ -613,6 +790,10 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
                                       : Icon(
                                           entry.isNote
                                               ? FluentIcons.note_24_regular
+                                              : entry.isVideo
+                                              ? FluentIcons.video_24_regular
+                                              : entry.isPicture
+                                              ? FluentIcons.image_24_regular
                                               : FluentIcons.document_24_regular,
                                         ),
                                   title: Text(
@@ -623,18 +804,35 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
                                   subtitle: Text(
                                     entry.isNote
                                         ? 'Nota cifrada'
-                                        : _isPicture(entry)
+                                        : entry.isPicture
                                         ? 'Foto cifrada · toca para verla'
+                                        : entry.isVideo
+                                        ? 'Vídeo cifrado · toca para verlo'
                                         : 'Archivo cifrado · toca para exportarlo',
                                   ),
-                                  trailing: IconButton(
-                                    tooltip: tx('Eliminar'),
-                                    icon: const Icon(
-                                      FluentIcons.delete_24_regular,
-                                    ),
-                                    onPressed: _busy
-                                        ? null
-                                        : () => _delete(entry),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (!entry.isNote)
+                                        IconButton(
+                                          tooltip: tx('Exportar'),
+                                          icon: const Icon(
+                                            FluentIcons.arrow_export_24_regular,
+                                          ),
+                                          onPressed: _busy
+                                              ? null
+                                              : () => _export(entry),
+                                        ),
+                                      IconButton(
+                                        tooltip: tx('Eliminar'),
+                                        icon: const Icon(
+                                          FluentIcons.delete_24_regular,
+                                        ),
+                                        onPressed: _busy
+                                            ? null
+                                            : () => _delete(entry),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),

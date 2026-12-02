@@ -17,11 +17,13 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 mod batch;
+mod hooks;
 mod island;
 mod lang;
 mod lyrics;
 mod pc_files;
 mod remote;
+mod sound;
 mod sys;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -49,6 +51,8 @@ struct Ui {
     seen_notifs: Mutex<std::collections::HashMap<String, (String, String)>>,
     /// The daemon's data folder (where `clips-missed.json` goes).
     data: PathBuf,
+    /// Incoming transfers in flight (id -> sender's name), for the `on-file-received` hook.
+    incoming: Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// Clipboard copies received while no window was open, kept for the app to show (most recent last).
@@ -158,7 +162,42 @@ fn settle(toasts: Arc<Mutex<Toasts>>, incoming: bool) {
     });
 }
 
+/// Sounds the end of the batch of `id` once nothing of it moves, after a moment: another file may still start.
+fn cue_when_over(toasts: &Arc<Mutex<Toasts>>, id: &str, data: &std::path::Path) {
+    let idle = |toasts: &Arc<Mutex<Toasts>>, id: &str| {
+        let t = toasts.lock().unwrap_or_else(|e| e.into_inner());
+        t.batches.find(id).filter(|b| b.running() == 0).map(|b| (b.n(), b.cue(sound::is_taken)))
+    };
+    let Some((n, _)) = idle(toasts, id) else { return };
+    let (toasts, id, data) = (toasts.clone(), id.to_string(), data.to_path_buf());
+    let _ = std::thread::Builder::new().name("cue-wait".into()).spawn(move || {
+        std::thread::sleep(Duration::from_secs_f64(batch::GAP_OUT));
+        // More files since then: the last one to end sounds for all.
+        if let Some((m, Some(cue))) = idle(&toasts, &id) {
+            if m == n {
+                sound::play(cue, &data);
+            }
+        }
+    });
+}
+
 impl Ui {
+    /// `hooks/on-file-received <saved path> <sender name>` when a file from another device has been saved.
+    fn hook(&self, e: &Event) {
+        let mut m = self.incoming.lock().unwrap_or_else(|x| x.into_inner());
+        match e {
+            Event::TransferStarted { id, peer_name, incoming: true, .. } => {
+                m.insert(id.clone(), peer_name.clone());
+            }
+            Event::TransferFinished { id, ok, path, .. } => {
+                if let (Some(from), true, false) = (m.remove(id), *ok, path.is_empty()) {
+                    hooks::run(&self.data, "on-file-received", vec![path.clone(), from]);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Focuses an open window, or starts one.
     fn show(&self) {
         if !self.subs.push(&Push::Show) {
@@ -189,8 +228,12 @@ struct Sink(Arc<Ui>);
 
 impl EventSink for Sink {
     fn on_event(&self, e: Event) {
+        self.0.hook(&e);
         self.0.island.feed(e.clone());
         self.0.toasts.lock().unwrap_or_else(|x| x.into_inner()).track(&e);
+        if let Event::TransferFinished { id, .. } = &e {
+            cue_when_over(&self.0.toasts, id, &self.0.data);
+        }
         // Remote control, screen sharing and this computer's own info are answered here, window or not.
         if let Some(engine) = self.0.engine.get() {
             match &e {
@@ -388,6 +431,7 @@ fn main() {
         toasts: Arc::new(Mutex::new(Toasts { t0: Instant::now(), batches: Default::default(), cards: Default::default(), dirs: Default::default(), silent: Default::default(), lone: Default::default() })),
         data: data.clone(),
         seen_notifs: Mutex::new(Default::default()),
+        incoming: Mutex::new(Default::default()),
     });
     #[cfg(any(windows, target_os = "linux"))]
     platform::register_app();

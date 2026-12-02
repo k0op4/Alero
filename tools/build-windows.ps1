@@ -58,7 +58,7 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $root 'third_party\scrcpy\scrcpy.exe'))) {
             & (Join-Path $PSScriptRoot 'fetch-scrcpy.ps1')
         }
-        Invoke-Checked 'cargo' @('build','--release','--locked','-p','pb-daemon')
+        Invoke-Checked 'cargo' @('build','--release','--locked','-p','pb-daemon','-p','pb-cli')
         Push-Location (Join-Path $root 'app')
         try {
             Invoke-Checked $flutter @('pub','get','--enforce-lockfile')
@@ -69,6 +69,7 @@ try {
         if (Test-Path -LiteralPath $bundle) { throw "Use an empty work directory: $WorkDirectory" }
         New-Item -ItemType Directory -Path $bundle | Out-Null
         Copy-Item -Path (Join-Path $root 'app\build\windows\x64\runner\Release\*') -Destination $bundle -Recurse
+        Copy-Item -LiteralPath (Join-Path $root 'target\release\alero-cli.exe') -Destination $bundle
         Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $bundle
         Copy-Item -LiteralPath (Join-Path $root 'app\windows\runner\resources\app_icon.ico') -Destination $bundle
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -98,7 +99,7 @@ try {
         # Launch helpers and developer artifacts do not belong in the installed payload.
         Get-ChildItem -LiteralPath (Join-Path $bundle 'scrcpy') -File | Where-Object { $_.Extension -in '.bat','.vbs' } | Remove-Item -Force
         Get-ChildItem -LiteralPath $bundle -Recurse -File | Where-Object { $_.Extension -in '.pdb','.log','.ilk','.exp','.lib' } | Remove-Item -Force
-        foreach ($required in @('alero.exe','alero_daemon.exe','pb_bridge.dll','flutter_windows.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','data\icudtl.dat','data\app.so','scrcpy\adb.exe','scrcpy\scrcpy.exe','scrcpy\scrcpy-server')) {
+        foreach ($required in @('alero.exe','alero_daemon.exe','alero-cli.exe','pb_bridge.dll','flutter_windows.dll','msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','data\icudtl.dat','data\app.so','scrcpy\adb.exe','scrcpy\scrcpy.exe','scrcpy\scrcpy-server')) {
             if (!(Test-Path -LiteralPath (Join-Path $bundle $required))) { throw "Missing runtime file: $required" }
         }
         # Every native binary must be x64: the installer is x64-only, so a stray 32-bit or ARM64 file would ship broken.

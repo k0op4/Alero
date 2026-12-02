@@ -6,7 +6,7 @@
 
 Connect Android and Windows directly over your local network or a USB cable. Transfer files, browse your phone, share the clipboard, mirror notifications and control either device from the other, without a cloud account.
 
-**Alero 3.0.2 (3.0.2).** [Download Android, Windows and Linux](https://github.com/k0op4/Alero/releases) · [Changelog](CHANGELOG.md)
+**Alero 3.1.0 (3.1.0).** [Download Android, Windows and Linux](https://github.com/k0op4/Alero/releases) · [Changelog](CHANGELOG.md)
 
 ## Screenshots
 
@@ -58,7 +58,7 @@ Made-up data, regenerated with `flutter test --update-goldens test/shots/shots.d
 | Browse, rename and delete the phone's files | Browse the folders the computer shares |
 | Notifications with replies, SMS and calls | Touchpad, keyboard and media keys for the computer |
 | Phone screen, camera, webcam and screen recording (scrcpy) | The computer's screen, live, with its pointer |
-| Quick controls: Do Not Disturb, torch, volume, find my phone | The phone as a second Windows monitor |
+| Quick controls: Do Not Disturb, torch, volume, find my phone | |
 | Shared clipboard | Shared clipboard |
 
 Devices pair once with a code or a QR and then talk over mutually authenticated TLS. Nothing passes through a server.
@@ -105,11 +105,39 @@ The touchpad moves with one finger and scrolls with two. Tap twice and keep the 
 
 **Acceso remoto** opens the phone's screen in a window with [scrcpy](https://github.com/Genymobile/scrcpy) over USB debugging or wireless debugging, which the phone's owner authorises on the phone. The same page opens the phone's camera in a window, turns it into a webcam through OBS Studio, and records the screen to a video file.
 
+### Away from home, and when Wi-Fi fails
+
+Alero has no server. Outside your network, put both devices on a private VPN such as Tailscale or WireGuard and connect once by address: see [docs/REMOTE.md](docs/REMOTE.md). On the computer, when a paired phone stays offline and is plugged in with USB debugging allowed, Alero switches to the cable by itself. **Dispositivos → Diagnóstico de red** checks the usual causes (firewall, a router that isolates its clients, a different network) and says what to change.
+
+### Battery
+
+Alero's background connection costs about 0.7 % of a Pixel 9a's battery a day, measured with Android's own accounting. Figures and how to measure your phone: [docs/BATTERY.md](docs/BATTERY.md).
+
 ### Files and privacy
 
 The file browser's Music section excludes audio lasting 5 seconds or less, ringtones, notification sounds and alarms. **All folders** requires Android's special shared-storage permission. Private app data remains inaccessible. Click a completed transfer to open it with the system's associated application.
 
 Android's optional **Security** setting unlocks the app with the system fingerprint or device PIN. Alero never stores the PIN or biometric data.
+
+### Command line and automation
+
+`alero-cli` drives the running Alero (the tray icon must be there). On Windows it is next to `alero.exe` (`%LOCALAPPDATA%\Programs\Alero\alero-cli.exe` by default; the installer does not touch `PATH`); the Linux packages install `/usr/bin/alero-cli`.
+
+```powershell
+$cli = "$env:LOCALAPPDATA\Programs\Alero\alero-cli.exe"
+& $cli devices                                    # id, name, state of paired devices
+& $cli send .\report.pdf .\a.png --to Pixel
+```
+
+```bash
+alero-cli devices
+alero-cli send report.pdf photo.jpg --to Pixel   # without --to: the only connected device
+alero-cli watch | jq -c 'select(.event.type == "TransferFinished")'   # events as JSON lines
+```
+
+`send` prints progress, waits for each file and exits with 1 if any fails. `ALERO_DATA` overrides the data folder (Windows `%APPDATA%\Alero\Alero\pb`, Linux `~/.local/share/dev.alero.app/pb`).
+
+**Hooks.** If the folder `hooks/` inside that data folder has a file called `on-file-received` (Windows: `.ps1`, `.cmd`, `.bat` or `.exe`; Linux: `.sh` or an executable with no extension), Alero runs it when a file from another device has been saved, with two arguments: the saved path and the sender's name. It runs in the background without a window, is stopped after 60 seconds, and failures are written to `hooks.log` in the data folder. Nothing runs unless you create the file. The arguments come from another device: use them as data (quote `"$1"` in shell, use `param($Path, $From)` in PowerShell), never paste them into a command line. Phone SMS are not offered as hooks: the computer only sees them while the window asks the phone for them.
 
 ## Build
 

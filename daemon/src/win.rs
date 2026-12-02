@@ -15,6 +15,13 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, Global
 use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 
 const AUMID: &str = "Alero.Desktop";
+
+/// Who the toasts are from. With a package identity (packaging/windows-identity) Windows looks the name up inside the
+/// package, where this program is "Daemon"; any other name there belongs to nobody.
+fn toast_id() -> HSTRING {
+    static ID: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    HSTRING::from(*ID.get_or_init(|| if windows::ApplicationModel::Package::Current().is_ok() { "Daemon" } else { AUMID }))
+}
 const CF_UNICODETEXT: u32 = 13;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -82,7 +89,7 @@ pub fn toast_icon(title: &str, body: &str, pkg: &str, icon_b64: &str) {
             esc(body)
         )))?;
         let n = ToastNotification::CreateToastNotification(&xml)?;
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&n)
+        ToastNotificationManager::CreateToastNotifierWithId(&toast_id())?.Show(&n)
     })();
     if let Err(e) = r {
         eprintln!("toast: {e}");
@@ -206,10 +213,13 @@ fn show_card(
     } else {
         ""
     };
+    // Transfers have their own cues (see `sound`); a question (buttons to answer with, no progress) keeps Windows' own.
+    let question = data.is_none() && buttons.iter().any(|b| matches!(b, Button::Call(..)));
+    let audio = if question { "" } else { "<audio silent=\"true\"/>" };
     let r = (|| -> windows::core::Result<()> {
         let xml = XmlDocument::new()?;
         xml.LoadXml(&HSTRING::from(format!(
-            "<toast><visual><binding template=\"ToastGeneric\">{image}<text>{}</text><text>{}</text>{progress}</binding></visual><actions>{actions}</actions></toast>",
+            "<toast><visual><binding template=\"ToastGeneric\">{image}<text>{}</text><text>{}</text>{progress}</binding></visual><actions>{actions}</actions>{audio}</toast>",
             esc(title),
             esc(body)
         )))?;
@@ -232,7 +242,7 @@ fn show_card(
                 Ok(())
             },
         ))?;
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&n)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&toast_id())?.Show(&n)?;
         let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
         if live.len() >= 8 {
             live.remove(0);
@@ -265,7 +275,7 @@ pub fn transfer_progress(id: &str, name: &str, done: u64, total: u64, rate: u64)
     }
     let r = (|| -> windows::core::Result<()> {
         let d = progress_data(name, done, total, rate)?;
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?;
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&toast_id())?;
         notifier.UpdateWithTagAndGroup(&d, &HSTRING::from(tag_of(id)), &HSTRING::from(GROUP))?;
         Ok(())
     })();
@@ -277,7 +287,7 @@ pub fn transfer_progress(id: &str, name: &str, done: u64, total: u64, rate: u64)
 /// Closes the card of a transfer that ended without a result worth showing (sent, cancelled).
 pub fn transfer_clear(id: &str) {
     let r = ToastNotificationManager::History()
-        .and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(tag_of(id)), &HSTRING::from(GROUP), &HSTRING::from(AUMID)));
+        .and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(tag_of(id)), &HSTRING::from(GROUP), &toast_id()));
     if let Err(e) = r {
         eprintln!("toast: {e}");
     }

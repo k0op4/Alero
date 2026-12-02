@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use crate::lang::t;
+use crate::sound::Cue;
 
 /// How long after the last file ended another one still joins the batch: all files of a send start together, so
 /// that one is short; a phone may take longer to offer the next received file.
@@ -117,6 +118,21 @@ impl Batch {
     /// "3 de 5 completados" when some failed or were cancelled.
     pub fn partial(&self) -> String {
         format!("{} {} {} {}", self.ok(), t("de", "of"), self.n(), t("completados", "completed"))
+    }
+
+    /// What its end sounds like. A failure is heard even if other files got there; a cancelled file is no news, nor is
+    /// one that `skip` leaves out.
+    pub fn cue(&self, skip: impl Fn(&str) -> bool) -> Option<Cue> {
+        let mut cue = None;
+        for i in self.items.iter().filter(|i| !skip(&i.id)) {
+            match &i.fin {
+                Fin::Done => cue = Some(if self.incoming { Cue::Received } else { Cue::Sent }),
+                // The engine's fixed message for the code CANCELLED.
+                Fin::Failed(m) if m != "cancelled" => return Some(Cue::Failed),
+                _ => {}
+            }
+        }
+        cue
     }
 
     fn gap(&self) -> f64 {
@@ -363,6 +379,24 @@ mod tests {
         assert_eq!(b.poll(1.5).len(), 1);
         let x = b.find("b").unwrap();
         assert_eq!((x.ok(), x.failed(), x.fraction()), (0, 2, 1.0));
+    }
+
+    #[test]
+    fn the_cue_tells_a_failure_and_ignores_what_was_cancelled_or_skipped() {
+        let mut b = Batches::default();
+        for (id, incoming) in [("a", false), ("b", false), ("c", false), ("r", true)] {
+            start(&mut b, 0.0, id, "p", incoming, 10);
+        }
+        assert_eq!(b.find("a").unwrap().cue(|_| false), None);
+        b.finish(1.0, "a", false, "cancelled");
+        assert_eq!(b.find("a").unwrap().cue(|_| false), None);
+        b.finish(1.0, "b", true, "");
+        assert_eq!(b.find("a").unwrap().cue(|_| false), Some(Cue::Sent));
+        assert_eq!(b.find("a").unwrap().cue(|id| id == "b"), None);
+        b.finish(1.0, "c", false, "no space");
+        assert_eq!(b.find("a").unwrap().cue(|_| false), Some(Cue::Failed));
+        b.finish(1.0, "r", true, "");
+        assert_eq!(b.find("r").unwrap().cue(|_| false), Some(Cue::Received));
     }
 
     #[test]

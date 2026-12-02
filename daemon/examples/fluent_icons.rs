@@ -47,6 +47,18 @@ const ICONS: &[(&str, &str)] = &[
     ("SPEAKER_LOW", "speaker_1"),
     ("MAIL_READ", "mail_read"),
     ("MIC_OFF", "mic_off"),
+    ("SETTINGS", "settings"),
+    ("CALENDAR", "calendar_ltr"),
+    ("TIMER", "timer"),
+    ("NIGHT", "weather_sunny_low"),
+    ("BRIGHTNESS", "brightness_high"),
+    ("SYNC", "arrow_sync"),
+    ("BROOM", "broom"),
+    ("FORWARD", "chevron_right"),
+    ("RESET", "arrow_reset"),
+    ("SLEEP", "sleep"),
+    ("DESKTOP", "desktop"),
+    ("MIC", "mic"),
 ];
 
 /// Android vector drawables (app/android/.../res/drawable): (file, Fluent name, filled, fill colour).

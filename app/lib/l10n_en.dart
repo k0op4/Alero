@@ -389,6 +389,64 @@ const Map<String, String> kEnglish = {
       'Sends the phone what you copied here',
   'Sonido': 'Sound',
   'Vibrar': 'Vibrate',
+  'Forma': 'Shape',
+  'Siempre': 'Always',
+  'Oculta': 'Hidden',
+  'Comportamiento': 'Behavior',
+  'Una línea fina en el borde. La música, los archivos y el pomodoro solo asoman al pasar el ratón; las llamadas siempre.':
+      'A thin line on the edge. Music, files and the pomodoro only peek out under the pointer; calls always do.',
+  'Una píldora que flota justo debajo del borde.':
+      'A pill floating just below the edge.',
+  'Cuelga del borde superior y crece con lo que pasa.':
+      'Hangs from the top edge and grows with what happens.',
+  'Se aparta cuando hay una ventana debajo y vuelve en el escritorio. Al llevar el ratón al borde aparece siempre.':
+      'Steps aside while a window is under it and comes back on the desktop. Moving the pointer to the edge always brings it.',
+  'No se ve en reposo: aparece cuando pasa algo o al llevar el ratón al borde.':
+      'Not visible at rest: it appears when something happens or the pointer reaches the edge.',
+  'La forma en reposo está siempre a la vista.':
+      'Its resting shape is always in sight.',
+  'Win+A abre la isla': 'Win+A opens the island',
+  'En lugar de los ajustes rápidos de Windows. Al apagarlo, Win+A vuelve a ser de Windows.':
+      'Instead of Windows\' quick settings. Turn it off and Win+A is Windows\' again.',
+  'Controles de este equipo': 'This computer\'s controls',
+  'Son los de la pestaña Control, encima del volumen y el brillo. Estado y Agenda (calendario y pomodoro) tienen la suya: cambia de pestaña con la rueda del ratón.':
+      'These are the Control tab\'s, above the volume and the brightness. Status and Agenda (calendar and pomodoro) have their own: change tabs with the mouse wheel.',
+  'Notificaciones de Windows en la isla':
+      'Windows notifications on the island',
+  'Junto a las del teléfono, mientras la isla está abierta. Si Windows no da permiso de lectura a Alero, un botón abre su centro de notificaciones.':
+      'Next to the phone\'s, while the island is open. If Windows does not let Alero read them, a button opens its notification center.',
+  'Luz nocturna': 'Night light',
+  'Ajustes de Windows': 'Windows Settings',
+  'Sincronizar': 'Sync',
+  'Micrófono': 'Microphone',
+  'No se pudieron abrir {} elementos. Siguen cifrados en este dispositivo; no se eliminó ninguno.':
+      'Couldn\'t open {} items. They remain encrypted on this device; none was deleted.',
+  'No se guardaron (siguen donde estaban): {}.':
+      'Not saved (still where they were): {}.',
+  'Guardados, pero el original SIGUE en el dispositivo; bórralo tú: {}.':
+      'Saved, but the original is STILL on the device; delete it yourself: {}.',
+  'Mover a la bóveda':
+      'Move to the vault',
+  'Mover {} archivos a la bóveda':
+      'Move {} files to the vault',
+  'Se cifran, se comprueba que la copia está completa y entonces se borran del teléfono, también de la galería. Desde ese momento la única copia es la de la bóveda: si desinstalas Alero o borras sus datos, se pierde. Las copias de Google Fotos u otra nube no se tocan: bórralas allí.':
+      'They are encrypted, the copy is checked to be whole, and then they are erased from the phone, the gallery included. From then on the only copy is the vault\'s: uninstalling Alero or clearing its data loses it. Copies in Google Photos or another cloud are not touched: delete them there.',
+  'Se cifran, se comprueba que la copia está completa y entonces se borran de este equipo, sin pasar por la Papelera. Desde ese momento la única copia es la de la bóveda: si olvidas la clave o pierdes tu cuenta de Windows, se pierde. Las copias de OneDrive u otra nube no se tocan: bórralas allí. Máximo 8 MB por archivo.':
+      'They are encrypted, the copy is checked to be whole, and then they are erased from this computer, bypassing the Recycle Bin. From then on the only copy is the vault\'s: forgetting the passphrase or losing your Windows account loses it. Copies in OneDrive or another cloud are not touched: delete them there. 8 MB maximum per file.',
+  'Mover y borrar':
+      'Move and erase',
+  'Este vídeo no se puede reproducir aquí. Puedes exportarlo.':
+      'This video can\'t be played here. You can export it.',
+  'Vídeo cifrado · toca para verlo':
+      'Encrypted video · tap to watch',
+  'Sonidos': 'Sounds',
+  'Sonidos y vibración': 'Sounds and vibration',
+  'Sonidos de transferencias': 'Transfer sounds',
+  'Suaves, al enviar, al recibir y si algo falla. Siguen el volumen del sistema.':
+      'Soft ones, when something is sent, received or fails. They follow the system volume.',
+  'Vibración': 'Vibration',
+  'Al terminar una transferencia y al tocar los controles de Alero.':
+      'When a transfer ends and when you touch Alero\'s controls.',
   'Silencio': 'Silent',
   'Multimedia': 'Media',
   'Tono de llamada': 'Ringtone',
@@ -929,6 +987,10 @@ const Map<String, String> kEnglish = {
       'The Android call permissions are missing. Tap to grant them.',
   'Un ordenador emparejado verá quién llama y podrá contestar, rechazar, colgar y marcar números. Hablas por el teléfono o sus auriculares. Apagado por defecto.':
       'A paired computer will see who is calling and will be able to answer, decline, hang up and dial numbers. You talk through the phone or its headset. Off by default.',
+  'Acerca de y diagnóstico': 'About and diagnostics',
+  'Seguridad y permisos': 'Security and permissions',
+  'Acceso entre dispositivos': 'Device access',
+  'General': 'General',
   'Apariencia': 'Appearance',
   'Claro': 'Light',
   'Oscuro': 'Dark',
@@ -1253,4 +1315,25 @@ const Map<String, String> kEnglish = {
   '{} no acepta ese tipo de archivo.': '{} does not take that kind of file.',
   'Marcar todo como leído': 'Mark all as read',
   '{}: listo': '{}: done',
+  'Diagnóstico de red': 'Network diagnostics',
+  'Diagnosticar': 'Diagnose',
+  'Comprueba la red, el descubrimiento y si los dispositivos emparejados responden, y te dice qué cambiar.': 'Checks the network, discovery and whether paired devices answer, and tells you what to change.',
+  'Sin red local': 'No local network',
+  'Red local: {}': 'Local network: {}',
+  'Conecta este dispositivo a una red Wi-Fi o Ethernet. Si usas VPN, prueba sin ella.': 'Connect this device to a Wi-Fi or Ethernet network. If you use a VPN, try without it.',
+  'Alero escucha en su puerto': 'Alero is listening on its port',
+  'Reinicia Alero. Si sigue igual, otro programa puede estar usando el puerto {}.': 'Restart Alero. If it persists, another program may be using port {}.',
+  'Descubrimiento en la red': 'Discovery on the network',
+  'El puerto UDP de descubrimiento está ocupado o bloqueado. Reinicia Alero y permítelo en el firewall.': 'The UDP discovery port is busy or blocked. Restart Alero and allow it in the firewall.',
+  'Dispositivos a la vista: {}': 'Devices in sight: {}',
+  'No se ve ningún dispositivo': 'No device in sight',
+  'Abre Alero en el otro dispositivo y comprueba que ambos están en la misma red. Algunos routers aíslan a los clientes (aislamiento AP o red de invitados) y hay VPN o subredes distintas que lo impiden.': 'Open Alero on the other device and check both are on the same network. Some routers isolate clients (AP isolation or guest network), and a VPN or different subnets also get in the way.',
+  '{} responde': '{} answers',
+  '{} no responde': '{} does not answer',
+  'Aún no se conoce su dirección. Abre Alero en ese dispositivo.': 'Its address is not known yet. Open Alero on that device.',
+  'Si el router aísla a los clientes o es una red de invitados, no podrán verse. En Windows, permite Alero en el Firewall de Windows Defender para redes privadas. Comprueba que no hay VPN ni subredes distintas.': 'If the router isolates clients or this is a guest network, they cannot see each other. On Windows, allow Alero in Windows Defender Firewall for private networks. Check there is no VPN or different subnets.',
+  'Teléfono disponible por cable USB': 'Phone available over USB cable',
+  'Sin teléfono por cable USB': 'No phone over USB cable',
+  'Conecta el teléfono con el cable y activa «Depuración USB»: Alero conectará solo por el cable.': 'Plug in the phone and turn on "USB debugging": Alero will connect over the cable by itself.',
+  'Conectado por cable USB': 'Connected by USB cable',
 };

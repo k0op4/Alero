@@ -5,6 +5,7 @@ import 'package:flutter/material.dart' as m show Icon;
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../batch.dart';
+import '../haptic.dart';
 import '../hub.dart';
 import '../native.dart';
 import '../src/rust/api/engine.dart' as pb;
@@ -825,7 +826,13 @@ class SettingTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return QollqePress(
-      onTap: onTap,
+      // A row that is its switch answers like it.
+      onTap: trailing is AleroSwitch && onTap != null
+          ? () {
+              Haptic.tap();
+              onTap!();
+            }
+          : onTap,
       radius: Radii.tile,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 56),
@@ -886,7 +893,10 @@ class AleroSwitch extends StatelessWidget {
     label: label,
     child: Switch(
       value: value,
-      onChanged: onChanged,
+      onChanged: (v) {
+        Haptic.tap();
+        onChanged(v);
+      },
       thumbIcon: WidgetStateProperty.resolveWith(
         (s) => s.contains(WidgetState.selected)
             ? m.Icon(

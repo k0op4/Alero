@@ -656,7 +656,7 @@ void desktop() => group('desktop', () {
   );
   testWidgets(
     'settings',
-    (t) => shot(t, 'desktop_12_settings', const Size(1280, 1700), 1.5, Shell(demo(), initialSection: Section.settings)),
+    (t) => shot(t, 'desktop_12_settings', desk, 1.5, Shell(demo(), initialSection: Section.settings)),
   );
 });
 
@@ -701,7 +701,7 @@ void mobile() => group('phone', () {
   );
   testWidgets(
     'settings',
-    (t) => shot(t, 'phone_05_settings', const Size(1080 / 2.625, 3150), 2.625, Shell(phoneDemo(), initialSection: Section.settings)),
+    (t) => shot(t, 'phone_05_settings', phoneSize, 2.625, Shell(phoneDemo(), initialSection: Section.settings)),
   );
   testWidgets('vault', (t) async {
     await shot(
@@ -711,6 +711,12 @@ void mobile() => group('phone', () {
       2.625,
       Shell(phoneDemo(), initialSection: Section.settings),
       then: (t) async {
+        await t.tap(find.byType(DropdownButtonFormField<String>));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
+        await t.tap(find.text(tx('Seguridad y permisos')).hitTestable().last);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
         await t.tap(find.text('Alero Vault').first);
         await t.pump(const Duration(seconds: 1));
         await until(t, find.textContaining(t2('Lista de regalos', 'Gift list')));

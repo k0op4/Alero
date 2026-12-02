@@ -24,7 +24,7 @@ bash tools/fetch-scrcpy.sh
 scrcpy_dir=$root/third_party/scrcpy-linux
 
 # The Flutter build installs the daemon into the bundle, so it comes first.
-cargo build --release --locked -p pb-daemon
+cargo build --release --locked -p pb-daemon -p pb-cli
 (
   cd app
   "$flutter" pub get --enforce-lockfile
@@ -53,6 +53,9 @@ install -d "$stage/usr/lib/alero/scrcpy"
 install -m 755 "$scrcpy_dir/scrcpy" "$scrcpy_dir/adb" "$stage/usr/lib/alero/scrcpy/"
 install -m 644 "$scrcpy_dir/scrcpy-server" "$scrcpy_dir/scrcpy.png" "$scrcpy_dir/disconnected.png" "$stage/usr/lib/alero/scrcpy/"
 ln -s ../lib/alero/alero "$stage/usr/bin/alero"
+# Command line (no GUI libraries): inside the bundle, so the tarball and AppImage carry it too.
+install -m 755 target/release/alero-cli "$stage/usr/lib/alero/alero-cli"
+ln -s ../lib/alero/alero-cli "$stage/usr/bin/alero-cli"
 install -m 644 packaging/linux/dev.alero.app.desktop "$stage/usr/share/applications/"
 # PNGs, not branding/alero_icon.svg (KDE draws that SVG blank); light tile so it shows on dark panels.
 icon=packaging/linux/icons

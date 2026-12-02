@@ -1,5 +1,42 @@
 # Cambios
 
+## 3.1.0 (3.1.0) — 2026-12-02
+
+Sounds, an island with its own pages, a vault that really moves files, and Alero working where Wi-Fi does not. Install the Android APK and the Windows or Linux package from this version together.
+
+### When Wi-Fi fails, and away from home
+
+- **USB by itself:** on the computer, a paired phone that stays offline while plugged in with USB debugging allowed is reached through the cable, without pressing anything.
+- **Diagnóstico de red** in Dispositivos checks the local address, the listening port, discovery and each device's last address, and says what to change (firewall, a router that isolates its clients, a guest network, a VPN).
+- A guide to use Alero away from home through Tailscale or WireGuard, still without any server of ours: [docs/REMOTE.md](docs/REMOTE.md).
+
+### Command line and automation
+
+- **`alero-cli`** (Windows and Linux): `devices`, `send <files> --to <device>` (waits and fails with a non-zero exit code) and `watch` (events as JSON lines).
+- **Hooks:** a script `hooks/on-file-received` in Alero's data folder runs whenever a file arrives, with its path and the sender's name. Nothing runs unless you create it. See the README.
+
+### Sounds and haptics
+
+- Short kalimba cues when a send leaves, arrives or fails, once per send, on the computer and the phone, with a matching vibration on the phone. Switches in Ajustes.
+- Battery use measured and published: about 0.7 % a day on a Pixel 9a ([docs/BATTERY.md](docs/BATTERY.md)).
+
+### Alero Island
+
+- This computer's own pages (Control, Estado, Agenda with a pomodoro), walked with the mouse wheel; notch, peek and dock shapes; always, smart or automatic.
+- Hovering opens the page of what the notch shows; a second thing at once gets its own bubble, music as a waveform in the cover's colour. The focus timer stays in the notch while it runs. Arrow cursor over the island.
+
+### Alero Vault
+
+- Originals are erased once the encrypted copy has been read back and found whole. Files of any size on Android, videos played inside, and one damaged record no longer locks the rest.
+
+### App
+
+- **Ajustes** grouped in categories: chips that slide sideways on the phone, a side list on the computer.
+- Slimmer sliders with more room around them.
+- **The computer's screen on the phone:** pinch to zoom and drag to move around the picture; only the touchpad moves the pointer.
+- The computer's player keeps the app's neutral card instead of the cover's colour.
+- An SMS answered from the computer no longer counts as unread.
+
 ## 3.0.2 (3.0.2) — 2026-11-30
 
 Fixes and a new window for sending several files. Install the Android APK and the Windows or Linux package from this version together.

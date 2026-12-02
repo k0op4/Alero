@@ -643,6 +643,18 @@ pub enum Icon {
     SpeakerLow,
     MailRead,
     MicOff,
+    Settings,
+    Calendar,
+    Timer,
+    Night,
+    Brightness,
+    Sync,
+    Broom,
+    Forward,
+    Reset,
+    Sleep,
+    Desktop,
+    Mic,
 }
 
 /// Draws `ic` from Fluent UI System Icons (the app's icon set): regular (outline), except media keys, call buttons and the
@@ -721,6 +733,18 @@ fn glyph(ic: Icon, filled: bool) -> &'static [f32] {
         Icon::SpeakerLow => (SPEAKER_LOW_REGULAR, SPEAKER_LOW_FILLED),
         Icon::MailRead => (MAIL_READ_REGULAR, MAIL_READ_FILLED),
         Icon::MicOff => (MIC_OFF_REGULAR, MIC_OFF_FILLED),
+        Icon::Settings => (SETTINGS_REGULAR, SETTINGS_FILLED),
+        Icon::Calendar => (CALENDAR_REGULAR, CALENDAR_FILLED),
+        Icon::Timer => (TIMER_REGULAR, TIMER_FILLED),
+        Icon::Night => (NIGHT_REGULAR, NIGHT_FILLED),
+        Icon::Brightness => (BRIGHTNESS_REGULAR, BRIGHTNESS_FILLED),
+        Icon::Sync => (SYNC_REGULAR, SYNC_FILLED),
+        Icon::Broom => (BROOM_REGULAR, BROOM_FILLED),
+        Icon::Forward => (FORWARD_REGULAR, FORWARD_FILLED),
+        Icon::Reset => (RESET_REGULAR, RESET_FILLED),
+        Icon::Sleep => (SLEEP_REGULAR, SLEEP_FILLED),
+        Icon::Desktop => (DESKTOP_REGULAR, DESKTOP_FILLED),
+        Icon::Mic => (MIC_REGULAR, MIC_FILLED),
     };
     if filled { f } else { r }
 }

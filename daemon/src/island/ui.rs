@@ -15,11 +15,14 @@ use super::config::{luma, IslandConfig};
 use super::airdrop::{self, AirDrop};
 use super::link::{Alert, LinkAlerts};
 use super::gfx::{color, icon, icon_filled, mix, Canvas, Fonts, Icon, Image, Rgb, Weight, R};
-use super::model::{Model, Notice, XState};
+use super::model::{Model, Notice, Notif, XState, WIN};
 use crate::batch::Batch;
 use super::motion::{Motion, Spring, Style};
 use super::mosaic::{self, Mosaic};
 use super::pc::{Agent, Work};
+use super::stats::Stats;
+use super::tools::{self, Focus};
+use super::winctl::{PcState, WinNotif};
 use crate::lang::t;
 
 /// Logical size of the drawing surface (the window is this big times the scale). The largest screen plus the
@@ -27,11 +30,18 @@ use crate::lang::t;
 /// Wide enough for the player with lyrics (660) and its spring; the window is cut to the island while it is drawn,
 /// so the width costs nothing when the island is smaller.
 pub const CANVAS_W: f32 = 720.0;
-pub const CANVAS_H: f32 = 376.0;
+pub const CANVAS_H: f32 = 446.0;
 const PAD: f32 = 18.0;
 /// The notch at rest: a slim tab on the top edge that says where the island is.
 const PEEK: (f32, f32) = (132.0, 6.0);
+const DOCK: (f32, f32) = (112.0, 28.0);
 const MAX_RADIUS: f32 = 32.0;
+/// How far below the edge the island floats as a dock.
+const DOCK_GAP: f32 = 8.0;
+/// The notch with the focus timer in it.
+const FOCUS: (f32, f32) = (124.0, 34.0);
+/// Notifications on screen at once; the wheel shows the rest.
+const NOTIF_ROWS: usize = 4;
 /// How long a device alert stays open, in seconds.
 const LINK_SECS: f32 = 2.8;
 /// `note_age` once the entrance of a device alert has finished.
@@ -66,6 +76,10 @@ enum Live {
     Agent(Agent),
     /// It just stopped (for a moment).
     AgentDone(Agent),
+    /// The focus timer: just started, or about to end.
+    Focus,
+    /// It ended (for a moment): the work (true) or its break.
+    FocusEnd(bool),
 }
 
 /// How long after its last file ended a group still shows in the closed island (its tick).
@@ -81,6 +95,9 @@ pub enum Page {
     Notifs,
     Clipboard,
     Controls,
+    /// This computer's other tabs: how it is doing, and the calendar with the focus timer (see `TABS`).
+    Status,
+    Calendar,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -153,6 +170,23 @@ pub enum Act {
     PcVol,
     /// The controls page's "This computer | Phone" switch.
     ControlsSource,
+    /// One of this computer's tabs.
+    Tab(Page),
+    /// This computer's "wifi", "bt" or "night" (toggles), "settings" or "sync".
+    PcTool(&'static str),
+    /// The screen's brightness slider.
+    PcBright,
+    /// Windows' notification centre's "clear all", for both devices.
+    NotifClear,
+    /// Windows' own centre, where Alero may not read it.
+    NotifCenter,
+    /// The calendar, so many months further (0: back to today).
+    Month(i32),
+    /// The focus timer: start or pause, start over, next stretch, minutes.
+    FocusToggle,
+    FocusReset,
+    FocusSkip,
+    FocusSet(u32),
 }
 
 /// What the host has to carry out (the island has no engine of its own).
@@ -201,6 +235,23 @@ pub enum Cmd {
     PcPower(&'static str),
     /// A full-screen capture of this computer into Downloads/Alero.
     PcShot,
+    /// The end of a focus stretch is heard.
+    Chime,
+    /// Reads this computer's radios, night light and brightness (answered with [`Island::set_pc_state`]).
+    AskPc,
+    /// Switches "wifi", "bt" or "night".
+    PcSet(&'static str, bool),
+    PcBrightness(f32),
+    /// Opens a page of Windows' Settings ("" is its front page).
+    PcSettings(&'static str),
+    /// Looks for the paired devices again.
+    Sync,
+    /// A Windows notification: dismiss it, all of them, or open its app.
+    WinDismiss(u32),
+    WinClear,
+    WinOpen(String),
+    /// Windows' own notification centre.
+    WinCenter,
 }
 
 /// Quick answers offered under a chat notification.
@@ -248,6 +299,22 @@ struct Ui {
     pc_mic_muted: Option<bool>,
     /// The computer's audio state was asked for this visit to its controls.
     pc_asked: bool,
+    /// This computer's radios, night light and brightness (None: not read yet).
+    pc: Option<PcState>,
+    stats: Stats,
+    /// The tab that opens with this computer's controls: the last one used.
+    tab: Page,
+    /// Clock time until which the wheel changes no other tab: a touchpad sends many notches.
+    tab_until: f64,
+    /// Windows does not let Alero read its notifications.
+    win_denied: bool,
+    /// Windows notifications dismissed here: a list read just before must not bring them back.
+    win_gone: HashSet<u32>,
+    /// The first notification on screen (the wheel moves it), with what is left of a notch.
+    notif_top: usize,
+    notif_acc: f32,
+    /// Months from today's that the calendar shows.
+    month: i32,
     seek: Option<f32>,
     tiles: HashMap<&'static str, TileFx>,
     read: HashSet<String>,
@@ -284,6 +351,9 @@ struct Ui {
     /// How much of the compact island's content shows (0..1), and the last thing it showed: it fades out with it.
     live_a: f32,
     live_last: Option<Live>,
+    /// The second thing going on, in its own bubble beside the notch (Dynamic Island style): how much shows, and what.
+    second_a: f32,
+    second_last: Option<Live>,
     /// 0 = the agent's full line, 1 = the minimal notch (eased).
     agent_min: f32,
 }
@@ -307,6 +377,15 @@ impl Ui {
             pc_out_muted: None,
             pc_mic_muted: None,
             pc_asked: false,
+            pc: None,
+            stats: Stats::default(),
+            tab: Page::Controls,
+            tab_until: 0.0,
+            win_denied: false,
+            win_gone: HashSet::new(),
+            notif_top: 0,
+            notif_acc: 0.0,
+            month: 0,
             seek: None,
             tiles: HashMap::new(),
             read: HashSet::new(),
@@ -333,6 +412,8 @@ impl Ui {
             note_age: NOTE_AGE_DONE,
             live_a: 0.0,
             live_last: None,
+            second_a: 0.0,
+            second_last: None,
             agent_min: 0.0,
         }
     }
@@ -411,6 +492,8 @@ pub struct Island {
     pressed: Option<usize>,
     hits: Vec<Hit>,
     hot: bool,
+    /// The pointer came to the second bubble, not to the notch: hovering opens what the bubble shows.
+    aim_second: bool,
     hot_for: f32,
     away_for: f32,
     armed_for: f32,
@@ -459,6 +542,11 @@ pub struct Island {
     links: LinkAlerts,
     /// The rectangle of the last button activated and where in it the pointer was.
     last_hit: Option<(R, (f32, f32))>,
+    focus: Focus,
+    /// Until when the closed island shows the timer, and which stretch ended, until when.
+    focus_end: Option<(bool, f64)>,
+    /// A window is under the notch (behaviour "smart").
+    covering: bool,
 }
 
 fn fmt_size(b: u64) -> String {
@@ -500,6 +588,7 @@ impl Island {
             pressed: None,
             hits: Vec::new(),
             hot: false,
+            aim_second: false,
             hot_for: 0.0,
             away_for: 0.0,
             armed_for: 0.0,
@@ -535,6 +624,9 @@ impl Island {
             ui: Ui::new(),
             links: LinkAlerts::default(),
             last_hit: None,
+            focus: Focus::default(),
+            focus_end: None,
+            covering: false,
         };
         me.retune_motion();
         me
@@ -618,39 +710,133 @@ impl Island {
         self.cfg.enabled && self.cfg.modules.player
     }
 
+    fn dock(&self) -> bool {
+        self.cfg.form == "dock"
+    }
+
+    /// Where the island's top is: on the edge, or floating below it.
+    fn top(&self) -> f32 {
+        if self.dock() { DOCK_GAP } else { 0.0 }
+    }
+
+    /// The floating pill at rest, with the edge above it: the pointer there opens it. None for the other forms.
+    pub fn dock_box(&self) -> Option<R> {
+        let p = self.pill();
+        (self.dock() && self.phase == Phase::Closed && p.h > 2.0).then(|| R::new(p.x, 0.0, p.w, p.bottom() + 2.0))
+    }
+
+    /// A window came under the notch, or left.
+    pub fn set_covering(&mut self, on: bool) {
+        if self.covering != on {
+            self.covering = on;
+            self.dirty = true;
+        }
+    }
+
+    /// It keeps out of the way: what lives in it waits for the pointer, except what cannot wait.
+    fn quiet(&self) -> bool {
+        (self.cfg.form == "peek" || self.cfg.behavior == "smart" && self.covering) && !self.hot
+    }
+
+    /// At rest there is nothing at all on screen.
+    fn tucked(&self) -> bool {
+        let hides = match self.cfg.behavior.as_str() {
+            "auto" => true,
+            "smart" => self.covering,
+            _ => false,
+        };
+        hides && !self.hot && self.ui.near.value < 0.01 && !self.ui.air.active() && self.live().is_none() && self.ui.live_a <= 0.0
+    }
+
     fn live(&self) -> Option<Live> {
+        let l = self.lives();
+        if self.quiet() { l.filter(|l| matches!(l, Live::Call | Live::CallEnded(_) | Live::FocusEnd(_))) } else { l }
+    }
+
+    fn lives(&self) -> Option<Live> {
+        self.all_lives().into_iter().next()
+    }
+
+    /// Everything going on now, most important first (the notch shows the first).
+    fn all_lives(&self) -> Vec<Live> {
+        let mut v = Vec::new();
+        if let Some((worked, _)) = self.focus_end.filter(|(_, until)| self.clock < *until) {
+            v.push(Live::FocusEnd(worked));
+        }
         if self.cfg.modules.call {
             if self.model.call().is_some() {
-                return Some(Live::Call);
-            }
-            if self.clock < self.call_end.0 {
-                return Some(Live::CallEnded(self.call_end.1));
+                v.push(Live::Call);
+            } else if self.clock < self.call_end.0 {
+                v.push(Live::CallEnded(self.call_end.1));
             }
         }
         let m = &self.cfg.modules;
         if self.model.batches.shown(self.clock, LINGER).is_some_and(|b| if b.incoming { m.incoming } else { m.send }) {
-            return Some(Live::Xfer);
+            v.push(Live::Xfer);
         }
         if self.lyric_live() {
-            return Some(Live::Lyric);
+            v.push(Live::Lyric);
         }
         if self.clock < self.charge_until {
             if let Some(i) = self.model.target().and_then(|p| self.model.info.get(&p.id)) {
-                return Some(Live::Charging(i.battery));
+                v.push(Live::Charging(i.battery));
             }
         }
         if self.cfg.modules.player && self.clock < self.media_until && self.media_line().is_some_and(|(m, _)| m.playing) {
-            return Some(Live::Media);
+            v.push(Live::Media);
+        }
+        // A running timer stays in the notch with its countdown: a bare line read as a stuck notch.
+        if self.focus.running() {
+            v.push(Live::Focus);
         }
         // The computer's own agents come last: a call, the lyrics or a song that just changed are about the user now.
         if self.cfg.modules.agents {
             if let Some((a, _)) = self.agent_done.filter(|(_, until)| self.clock < *until) {
-                return Some(Live::AgentDone(a));
+                v.push(Live::AgentDone(a));
+            } else if let Some(a) = [Agent::Claude, Agent::Codex].into_iter().find(|a| self.agents[*a as usize] == Work::Working) {
+                v.push(Live::Agent(a));
             }
-            return [Agent::Claude, Agent::Codex].into_iter().find(|a| self.agents[*a as usize] == Work::Working).map(Live::Agent);
         }
-        None
+        v
     }
+
+    /// What runs beside the one the notch shows, Dynamic Island style. Music that plays counts here even after its
+    /// moment in the notch has passed: it is still going on.
+    fn second(&self) -> Option<Live> {
+        let first = self.live()?;
+        if self.quiet() || matches!(first, Live::Agent(_) | Live::AgentDone(_)) && self.agent_mini() {
+            return None;
+        }
+        let music = |l: &Live| matches!(l, Live::Media | Live::Lyric);
+        let mut all = self.all_lives();
+        if self.cfg.modules.player && self.media_line().is_some_and(|(m, _)| m.playing) && !all.iter().any(music) {
+            all.push(Live::Media);
+        }
+        all.into_iter().find(|l| std::mem::discriminant(l) != std::mem::discriminant(&first) && !(music(l) && music(&first)))
+    }
+
+    /// The second bubble on screen, with the edge above it: the pointer there opens what it shows. None without one.
+    pub fn second_box(&self) -> Option<R> {
+        (self.phase == Phase::Closed && self.ui.second_a > 0.5 && self.second().is_some()).then(|| {
+            let b = self.bubble();
+            R::new(b.x - 4.0, 0.0, b.w + 8.0, b.bottom() + 4.0)
+        })
+    }
+
+    /// Where the second bubble sits: just right of the notch, as tall as it, round.
+    fn bubble(&self) -> R {
+        let p = self.pill();
+        let d = p.h.clamp(24.0, FOCUS.1);
+        let s = smooth(self.ui.second_a);
+        let size = d * (0.4 + 0.6 * s);
+        R::new(p.right() + 8.0 * s, self.top(), size, size)
+    }
+
+    /// The pointer is on the second bubble (see `second_box`).
+    pub fn set_aim_second(&mut self, on: bool) {
+        self.aim_second = on;
+    }
+
 
     /// Claude Code or Codex changed state (see `pc`). When one that was working stops, the closed island says so.
     pub fn set_agent(&mut self, a: Agent, w: Work) {
@@ -775,6 +961,103 @@ impl Island {
         self.dirty = true;
     }
 
+    pub fn set_pc_state(&mut self, s: PcState) {
+        self.ui.pc = Some(s);
+        self.dirty = true;
+    }
+
+    pub fn set_stats(&mut self, s: Stats) {
+        self.ui.stats = s;
+        self.dirty = true;
+    }
+
+    /// Wants this computer measured (its state is on screen).
+    pub fn wants_stats(&self) -> bool {
+        self.phase == Phase::Open && self.want == View::Page(Page::Status)
+    }
+
+    /// The tab on screen, when it is one of this computer's.
+    fn tab(&self) -> Option<Page> {
+        match self.shown {
+            View::Page(Page::Controls) if !self.controls_pc() => None,
+            View::Page(p) if TABS.iter().any(|(t, ..)| *t == p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn go_tab(&mut self, p: Page) {
+        self.ui.tab = p;
+        if p == Page::Controls && self.model.target().is_some() {
+            self.ui.controls_pc = true;
+        }
+        self.go(View::Page(p));
+    }
+
+    /// The screen's brightness: at most ~15 changes a second while dragging, the last one on release.
+    fn set_bright(&mut self, v: f32, first: bool) {
+        let v = v.clamp(0.0, 1.0);
+        if let Some(s) = &mut self.ui.pc {
+            s.brightness = Some(v);
+        }
+        if first || self.clock - self.last_slider >= 0.066 {
+            self.last_slider = self.clock;
+            self.cmds.push(Cmd::PcBrightness(v));
+        }
+        self.dirty = true;
+    }
+
+    /// Wants Windows' notifications read (they are on screen, or their badge is).
+    pub fn wants_win_notifs(&self) -> bool {
+        cfg!(windows) && self.cfg.enabled && self.cfg.win_notifs && !self.ui.win_denied && self.cfg.modules.notifications && self.phase == Phase::Open && matches!(self.want, View::Page(Page::Home | Page::Notifs))
+    }
+
+    pub fn set_win_notifs(&mut self, list: Option<Vec<WinNotif>>) {
+        self.ui.win_denied = list.is_none();
+        let list = list.unwrap_or_default();
+        self.ui.win_gone.retain(|id| list.iter().any(|n| n.id == *id));
+        let (now, unix) = (Instant::now(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64));
+        let list = list
+            .into_iter()
+            .filter(|n| !self.ui.win_gone.contains(&n.id))
+            .map(|n| Notif {
+                key: format!("{WIN}{}", n.id),
+                peer: String::new(),
+                app: n.app,
+                pkg: n.aumid,
+                title: n.title,
+                text: n.text,
+                // Its age, on the clock the phone's are measured with.
+                at: now.checked_sub(std::time::Duration::from_millis((unix - n.time_ms).max(0) as u64)).unwrap_or(now),
+                replyable: false,
+                markable: false,
+                avatar: None,
+            })
+            .collect();
+        if self.model.set_win_notifs(list) {
+            self.dirty = true;
+        }
+    }
+
+    /// Win+A: straight to this computer's controls, or away.
+    pub fn open_quick(&mut self) {
+        if self.phase == Phase::Open && self.tab().is_some() {
+            self.close();
+        } else if self.cfg.enabled {
+            self.ui.controls_pc = true;
+            // What it stands in for are the quick settings, whatever tab was used last.
+            self.open(View::Page(Page::Controls), Reason::Key);
+        }
+    }
+
+    /// A notification leaves the list; Windows' own leave its centre too.
+    fn drop_notif(&mut self, key: &str) {
+        self.model.dismiss_notif(key);
+        if let Some(id) = key.strip_prefix(WIN).and_then(|s| s.parse().ok()) {
+            self.ui.win_gone.insert(id);
+            self.cmds.push(Cmd::WinDismiss(id));
+        }
+    }
+
     /// The answer to [`Cmd::AskPcVolume`], second part: output and microphone mute.
     pub fn set_pc_mutes(&mut self, out: Option<bool>, mic: Option<bool>) {
         (self.ui.pc_out_muted, self.ui.pc_mic_muted) = (out, mic);
@@ -841,6 +1124,7 @@ impl Island {
         if on_pc && !self.ui.pc_asked {
             self.ui.pc_asked = true;
             self.cmds.push(Cmd::AskPcVolume);
+            self.cmds.push(Cmd::AskPc);
         } else if !on_pc {
             self.ui.pc_asked = false;
         }
@@ -923,12 +1207,13 @@ impl Island {
                 self.ui.gone.remove(&k);
                 self.ui.rows.remove(&k);
                 self.ui.swipe_back.remove(&k);
-                self.model.dismiss_notif(&k);
+                self.drop_notif(&k);
             }
             busy = true;
         }
+        self.ui.notif_top = self.ui.notif_top.min(self.model.notifs.len().saturating_sub(NOTIF_ROWS));
         let mut y = 52.0;
-        for n in self.model.notifs.iter().take(4) {
+        for n in self.model.notifs.iter().skip(self.ui.notif_top).take(NOTIF_ROWS) {
             let s = self.ui.rows.entry(n.key.clone()).or_insert_with(|| Spring::new(y, 0.45, 1.0));
             s.to(y);
             s.step(dt);
@@ -1188,6 +1473,7 @@ impl Island {
                 Act::Seek => self.ui.seek = Some(((x - r.x) / r.w).clamp(0.0, 1.0)),
                 Act::PlayerVolume => self.set_player_volume((x - r.x) / r.w, true),
                 Act::PcVol => self.set_pc_vol((x - r.x) / r.w, true),
+                Act::PcBright => self.set_bright((x - r.x) / r.w, true),
                 Act::NotifRow(key) => self.ui.swipe = Some((key, x, 0.0)),
                 _ => {},
             }
@@ -1206,6 +1492,7 @@ impl Island {
                 }
                 Act::PlayerVolume => self.set_player_volume((x - r.x) / r.w, false),
                 Act::PcVol => self.set_pc_vol((x - r.x) / r.w, false),
+                Act::PcBright => self.set_bright((x - r.x) / r.w, false),
                 _ => {}
             }
         }
@@ -1275,12 +1562,25 @@ impl Island {
             self.dirty = true;
             return;
         }
+        if down.is_some_and(|i| self.hits.get(i).is_some_and(|h| h.act == Act::PcBright)) {
+            if let Some(v) = self.ui.pc.as_ref().and_then(|s| s.brightness) {
+                self.cmds.push(Cmd::PcBrightness(v));
+            }
+            self.dirty = true;
+            return;
+        }
         // A notification row: dragged far enough to the right it goes; a tap marks it read; else it slides back.
         if let Some((key, _, off)) = self.ui.swipe.take() {
             if off > 90.0 {
                 self.ui.gone.insert(key.clone(), 0.0);
                 self.ui.swipe_back.insert(key, Spring::new(off, 0.3, 1.0));
             } else if off < 4.0 {
+                // Windows' own: its app opens, as in Windows' centre.
+                if let Some(app) = self.model.notifs.iter().find(|n| n.key == key && n.is_win()).map(|n| n.pkg.clone()) {
+                    self.cmds.push(Cmd::WinOpen(app));
+                    self.drop_notif(&key);
+                    self.close();
+                }
                 self.ui.read.insert(key);
             } else {
                 let mut s = Spring::new(off, 0.38, 0.86);
@@ -1373,8 +1673,42 @@ impl Island {
             }
             return;
         }
-        // Over the volume slider the wheel changes the phone's media volume.
         let Some((x, y)) = self.pointer else { return };
+        if self.phase == Phase::Open && self.shown == View::Page(Page::Notifs) {
+            self.ui.notif_acc -= notches;
+            let step = self.ui.notif_acc.trunc();
+            self.ui.notif_acc -= step;
+            let last = self.model.notifs.len().saturating_sub(NOTIF_ROWS);
+            self.ui.notif_top = (self.ui.notif_top as f32 + step).clamp(0.0, last as f32) as usize;
+            self.dirty = true;
+            return;
+        }
+        // This computer's sliders.
+        let over = |a: Act| self.hits.iter().any(|h| h.act == a && h.r.contains(x, y));
+        if over(Act::PcVol) {
+            self.set_pc_vol(self.ui.pc_volume.unwrap_or(0.0) + notches * 0.04, true);
+            return;
+        }
+        if over(Act::PcBright) {
+            let now = self.ui.pc.as_ref().and_then(|s| s.brightness).unwrap_or(0.5);
+            self.set_bright(now + notches * 0.05, true);
+            return;
+        }
+        // Anywhere else on this computer's pages it goes to the next tab, or the one before.
+        if let Some(p) = self.tab().filter(|_| self.phase == Phase::Open && self.pill().contains(x, y)) {
+            self.ui.notif_acc -= notches;
+            if self.ui.notif_acc.abs() >= 1.0 && self.clock >= self.ui.tab_until && !self.swap {
+                let at = TABS.iter().position(|(t, ..)| *t == p).unwrap_or(0) as i32;
+                let next = at + self.ui.notif_acc.signum() as i32;
+                self.ui.notif_acc = 0.0;
+                self.ui.tab_until = self.clock + 0.35;
+                if let Some((t, ..)) = usize::try_from(next).ok().and_then(|n| TABS.get(n)) {
+                    self.go_tab(t.clone());
+                }
+            }
+            return;
+        }
+        // Over the volume slider the wheel changes the phone's media volume.
         if !self.hits.iter().any(|h| h.act == Act::Volume && h.r.inflate(8.0).contains(x, y)) {
             self.wheel_acc = 0.0;
             return;
@@ -1434,7 +1768,17 @@ impl Island {
 
     /// What hovering the top edge (or the hotkey) opens: the call card while there is a call, else Inicio.
     fn home_view(&self) -> View {
-        if self.cfg.modules.call && self.model.call().is_some() { View::Call } else { View::Page(Page::Home) }
+        if self.cfg.modules.call && self.model.call().is_some() {
+            return View::Call;
+        }
+        // What the notch shows opens its own page; the second bubble opens its own.
+        let live = if self.aim_second { self.second() } else { self.live() };
+        match live {
+            Some(Live::Media | Live::Lyric) => View::Page(Page::Player),
+            Some(Live::Xfer) => View::Page(Page::Files),
+            Some(Live::Focus | Live::FocusEnd(_)) => View::Page(Page::Calendar),
+            _ => View::Page(Page::Home),
+        }
     }
 
     fn act(&mut self, a: Act) {
@@ -1443,8 +1787,13 @@ impl Island {
                 if p == Page::Notifs {
                     self.seen_notifs = Instant::now();
                 }
-                self.go(View::Page(p));
+                if p == Page::Controls && self.controls_pc() {
+                    self.go_tab(self.ui.tab);
+                } else {
+                    self.go(View::Page(p));
+                }
             }
+            Act::Tab(p) => self.go_tab(p),
             Act::OpenApp => {
                 self.cmds.push(Cmd::OpenApp);
                 self.close();
@@ -1551,7 +1900,60 @@ impl Island {
                 }
             },
             Act::ControlsSource => self.ui.controls_pc = !self.controls_pc(),
-            Act::Seek | Act::PlayerVolume | Act::PcVol => {}
+            Act::PcTool("settings") => {
+                self.cmds.push(Cmd::PcSettings(""));
+                self.close();
+            }
+            Act::PcTool("sync") => self.cmds.push(Cmd::Sync),
+            Act::PcTool(what) => {
+                let (page, tile, cur) = match (what, self.ui.pc.as_mut()) {
+                    ("wifi", s) => ("network-wifi", "pcwifi", s.map(|s| &mut s.wifi)),
+                    ("bt", s) => ("bluetooth", "pcbt", s.map(|s| &mut s.bt)),
+                    (_, s) => ("nightlight", "pcnight", s.map(|s| &mut s.night)),
+                };
+                match cur {
+                    // Shown at once; what Windows answers corrects it.
+                    Some(Some(on)) => {
+                        *on = !*on;
+                        let on = *on;
+                        self.flip_tile(tile, on);
+                        self.cmds.push(Cmd::PcSet(what, on));
+                    }
+                    // This computer does not say: Windows' own page does.
+                    _ => {
+                        self.cmds.push(Cmd::PcSettings(page));
+                        self.close();
+                    }
+                }
+            }
+            Act::NotifClear => {
+                let keys: Vec<String> = self.model.notifs.iter().map(|n| n.key.clone()).collect();
+                let win = keys.iter().any(|k| k.starts_with(WIN));
+                for k in keys {
+                    if let Some(id) = k.strip_prefix(WIN).and_then(|s| s.parse().ok()) {
+                        self.ui.win_gone.insert(id);
+                    }
+                    self.model.dismiss_notif(&k);
+                }
+                if win {
+                    self.cmds.push(Cmd::WinClear);
+                }
+                self.ui.notif_top = 0;
+            }
+            Act::NotifCenter => {
+                self.cmds.push(Cmd::WinCenter);
+                self.close();
+            }
+            Act::Month(0) => self.ui.month = 0,
+            Act::Month(by) => self.ui.month = (self.ui.month + by).clamp(-1200, 1200),
+            Act::FocusToggle => {
+                self.focus.toggle(Instant::now());
+                self.focus_end = None;
+            }
+            Act::FocusReset => self.focus.reset(),
+            Act::FocusSkip => self.focus.skip(Instant::now()),
+            Act::FocusSet(m) => self.focus.set(m),
+            Act::Seek | Act::PlayerVolume | Act::PcVol | Act::PcBright => {}
             Act::VolButton => {
                 if self.ui.vol.target > 0.5 {
                     self.ui.vol_until = 0.0;
@@ -1771,6 +2173,10 @@ impl Island {
     fn show_links(&mut self) {
         let free = self.link_on() && self.cfg.auto_expand && self.rest && self.phase == Phase::Closed && !self.hot && self.ui.near.value < 0.05 && self.ui.land.is_none();
         let Some(a) = self.links.poll(self.clock, free) else { return };
+        if a.up && self.cfg.modules.status && self.model.target().is_some_and(|p| p.id == a.id) && self.model.call().is_none() {
+            self.open_event(View::Page(Page::Home), Some(LINK_SECS));
+            return;
+        }
         let title = if a.name.is_empty() { t("Dispositivo", "Device").to_string() } else { a.name };
         let text = if a.up { t("Conectado", "Connected") } else { t("Desconectado", "Disconnected") };
         let note = Note { icon: Some(Icon::Phone), title, text: text.into(), good: a.up, w: 0.0, img: None, badge: Some(a.up), avatar: None, notif: false };
@@ -1847,9 +2253,15 @@ impl Island {
                 swell(hot, (self.fonts.measure(&line, 15.0, Weight::Medium) + 74.0).clamp(200.0, 560.0))
             }
             (Some(Live::Agent(_)), _) if self.agent_mini() => MINI,
+            (Some(Live::Focus), hot) => (FOCUS.0 + if hot { 10.0 } else { 0.0 }, FOCUS.1),
+            (None, false) if self.tucked() => (PEEK.0, 0.0),
+            (None, false) if self.cfg.form == "peek" => (PEEK.0, 3.0),
             // The agent's creature is on its way back into the notch: the notch waits for it, then closes.
             (None, _) if matches!(self.ui.live_last, Some(Live::Agent(_) | Live::AgentDone(_))) && self.ui.live_a > 0.0 => MINI,
             (Some(_), hot) => swell(hot, LIVE.0),
+            (None, true) if self.dock() => (DOCK.0 + 20.0, DOCK.1 + 4.0),
+            (None, false) if self.dock() => DOCK,
+            (None, true) if self.cfg.behavior == "smart" && self.covering => (PEEK.0 + 20.0, 22.0),
             (None, true) => (PEEK.0 + 20.0, PEEK.1 + 4.0),
             (None, false) => PEEK,
         };
@@ -1972,11 +2384,20 @@ impl Island {
                     150.0
                 } else {
                     // Rows of 50 (132 while answering one) and 4 between them.
-                    58.0 + m.notifs.iter().take(4).map(|n| if self.ui.replying.as_deref() == Some(n.key.as_str()) { 136.0 } else { 54.0 }).sum::<f32>()
+                    58.0 + m.notifs.iter().skip(self.ui.notif_top).take(NOTIF_ROWS).map(|n| if self.ui.replying.as_deref() == Some(n.key.as_str()) { 136.0 } else { 54.0 }).sum::<f32>()
                 },
             ),
             View::Page(Page::Clipboard) => (404.0, if m.clips.is_empty() { 140.0 } else { 116.0 + 38.0 * m.clips.len().min(3) as f32 }),
-            View::Page(Page::Controls) if self.controls_pc() => (404.0, controls_top(4) + 66.0),
+            View::Page(Page::Controls) if self.controls_pc() => {
+                let bright = if self.ui.pc.as_ref().is_some_and(|s| s.brightness.is_some()) { BRIGHT_ROW } else { 0.0 };
+                (404.0, TAB_H + controls_top(pc_control_keys(&self.cfg.pc_controls).len()) - 48.0 + 54.0 + bright)
+            }
+            View::Page(Page::Calendar) => {
+                let (year, month) = calendar_month(self.ui.month);
+                let cells = tools::weekday(tools::Date { year, month, day: 1 }) + tools::days_in(year, month);
+                (CAL_W + 226.0, (TAB_H + 76.0 + 32.0 * cells.div_ceil(7) as f32).max(TAB_H + 206.0))
+            }
+            View::Page(Page::Status) => (404.0, TAB_H + 188.0),
             View::Page(Page::Controls) => {
                 let n = control_keys(&self.cfg.controls, m.target_id().is_some_and(|id| m.adb.contains_key(&id))).len();
                 (404.0, controls_top(n) + 66.0)
@@ -2009,8 +2430,10 @@ impl Island {
     fn pill(&self) -> R {
         // A landing file squashes it: wider and shorter, then back with two soft rebounds.
         let sq = self.ui.squash.value;
-        let (w, h) = ((self.w.value * sq).max(8.0), (self.h.value * (2.0 - sq)).max(8.0));
-        R::new((CANVAS_W - w) / 2.0, 0.0, w, h)
+        // At rest it may be thinner, or nothing at all (see `tucked`).
+        let least = if self.cfg.form == "notch" && self.cfg.behavior == "always" { 8.0 } else { 0.0 };
+        let (w, h) = ((self.w.value * sq).max(8.0), (self.h.value * (2.0 - sq)).max(least));
+        R::new((CANVAS_W - w) / 2.0, self.top(), w, h)
     }
 
     fn use_pc(&self) -> bool {
@@ -2043,6 +2466,15 @@ impl Island {
         }
         self.watch_media();
         self.show_links();
+        if let Some(worked) = self.focus.poll(Instant::now()) {
+            self.focus_end = Some((worked, self.clock + 6.0));
+            self.cmds.push(Cmd::Chime);
+            self.dirty = true;
+        }
+        // The timer, wherever it shows, moves once a second.
+        if self.focus.running() && self.clock.floor() != (self.clock - dt as f64).floor() && (self.phase == Phase::Closed || self.shown == View::Page(Page::Calendar)) {
+            self.dirty = true;
+        }
         self.update_ui(dt);
         if self.phase == Phase::Closed {
             if !self.cfg.enabled || !self.rest {
@@ -2065,6 +2497,10 @@ impl Island {
             self.w.step(dt);
             self.h.step(dt);
             let moving = !self.w.settled(0.05) || !self.h.settled(0.05);
+            if !moving && self.tucked() && th == 0.0 {
+                self.h.snap(0.0);
+                return Status { visible: false, animating: false };
+            }
             // The compact content fades in, and out with the last thing it showed while the notch shrinks.
             if live.is_some() {
                 self.ui.live_last = live;
@@ -2077,9 +2513,22 @@ impl Island {
                 self.ui.live_a = if goal > self.ui.live_a { (self.ui.live_a + step).min(1.0) } else { (self.ui.live_a - step).max(0.0) };
                 self.dirty = true;
             }
+            let second = self.second();
+            if second.is_some() {
+                self.ui.second_last = second;
+            }
+            let goal = if second.is_some() { 1.0 } else { 0.0 };
+            if self.ui.second_a != goal {
+                let step = if self.motion.style == Style::Off { 1.0 } else { dt / 0.32 };
+                self.ui.second_a = if goal > self.ui.second_a { (self.ui.second_a + step).min(1.0) } else { (self.ui.second_a - step).max(0.0) };
+                self.dirty = true;
+            }
             // The equalizer and a call's pulse run every frame: skipping frames lets the loop sleep 100 ms between
             // them (measured: ~9 fps). About 2 % of a core while they show.
             if matches!(live, Some(Live::Media | Live::Call)) {
+                self.dirty = true;
+            }
+            if matches!(second, Some(Live::Media | Live::Lyric)) || second.is_some() && self.clock.floor() != (self.clock - dt as f64).floor() {
                 self.dirty = true;
             }
             // The group's progress ring moves as bytes arrive: ten frames a second are plenty.
@@ -2329,13 +2778,13 @@ impl Island {
         cv.clear();
         let pressed = self.pressed.and_then(|i| self.hits.get(i)).map(|h| h.r);
         self.hits.clear();
-        if self.phase == Phase::Closed && !self.rest {
+        if self.phase == Phase::Closed && (!self.rest || self.pill().h < 0.6) {
             return;
         }
         let pal = self.palette();
         let pill = self.pill();
         // Bottom corners grow with the island (14 on a slim bar, 32 on a full card); the ears follow them.
-        let shape = body_shape(pill);
+        let shape = body_shape(pill, self.dock());
         #[cfg(test)]
         { self.profile[0] = profile_at.elapsed().as_secs_f64() * 1000.0; profile_at = Instant::now(); }
         // While a file is being carried, the pixels above and around the island are made (all but) invisible but
@@ -2364,15 +2813,29 @@ impl Island {
                 let full = if l == Live::Lyric { 200.0 } else { LIVE.0 };
                 // The agent's notch can be narrower than the resting one: it appears with its height.
                 // Leaving, the creature does its own exit (see `agent_look`) instead of fading with the height.
-                let grown = if matches!(l, Live::Agent(_) | Live::AgentDone(_)) { if look.2 > 0.0 { 1.0 } else { (pill.h - PEEK.1) / (MINI.1 - PEEK.1) } } else { (pill.w - PEEK.0) / (full - PEEK.0) };
+                let grown = if l == Live::Focus { (pill.h - PEEK.1) / (FOCUS.1 - PEEK.1) } else if matches!(l, Live::Agent(_) | Live::AgentDone(_)) { if look.2 > 0.0 { 1.0 } else { (pill.h - PEEK.1) / (MINI.1 - PEEK.1) } } else { (pill.w - PEEK.0) / (full - PEEK.0) };
                 // A leaving creature stays solid: its exit is its shrink, not a fade.
                 let fade = if look.2 > 0.0 && matches!(l, Live::Agent(_) | Live::AgentDone(_)) { 1.0 } else { smooth(self.ui.live_a) };
                 let a = grown.clamp(0.0, 1.0).powi(2) * (1.0 - n * 4.0).clamp(0.0, 1.0) * fade;
                 if a > 0.02 {
                     let lyric = (self.lyric_text(), self.ui.lyric_prev.clone(), smooth(self.ui.lyric_t));
                     let mut d = Draw { cv, fonts: &mut self.fonts, hits: &mut self.hits, pal: &pal, pointer: None, pressed: None };
-                    draw_live(&mut d, &self.model, self.player_pc, l, pill, a, self.clock, &lyric, look, &self.ui.mosaic);
+                    draw_live(&mut d, &self.model, self.player_pc, l, pill, a, self.clock, &lyric, look, &self.ui.mosaic, &self.focus);
                 }
+            } else if self.focus.running() {
+                // Out of the way, the timer is a line along the resting notch.
+                let r = R::new(pill.x + 14.0, pill.cy() - 1.0, pill.w - 28.0, 2.0);
+                cv.squircle(R::new(r.x, r.y, r.w * self.focus.fraction(Instant::now()), r.h), 1.0, color(if self.focus.on_break { SUCCESS } else { pal.accent }, 0.9), None);
+            }
+            if let Some(l) = self.second().or(self.ui.second_last).filter(|_| self.ui.second_a > 0.02 && n <= 0.25) {
+                let b = self.bubble();
+                let a = smooth(self.ui.second_a);
+                if let Some(p) = body_shape(b, self.dock()) {
+                    paint_body(cv, &p, &pal, b);
+                    cv.stroke_path(&p, color(pal.fg, 0.10 * a), 0.9, None);
+                }
+                let mut d = Draw { cv, fonts: &mut self.fonts, hits: &mut self.hits, pal: &pal, pointer: None, pressed: None };
+                draw_second(&mut d, &self.model, self.player_pc, l, b, a, self.clock, &self.focus);
             }
             return;
         }
@@ -2386,7 +2849,7 @@ impl Island {
             if a > 0.02 {
                 let lyric = (self.lyric_text(), self.ui.lyric_prev.clone(), smooth(self.ui.lyric_t));
                 let mut d = Draw { cv, fonts: &mut self.fonts, hits: &mut self.hits, pal: &pal, pointer: None, pressed: None };
-                draw_live(&mut d, &self.model, self.player_pc, l, pill, a, self.clock, &lyric, look, &self.ui.mosaic);
+                draw_live(&mut d, &self.model, self.player_pc, l, pill, a, self.clock, &lyric, look, &self.ui.mosaic, &self.focus);
                 self.hits.clear();
             }
         }
@@ -2394,7 +2857,7 @@ impl Island {
         let (vw, vh) = self.size_of(&view);
         if p >= 0.999 && (pill.w - vw).abs() < 0.5 && (pill.h - vh).abs() < 0.5 {
             // At rest (hover, a clock tick) the content is drawn straight in: no layer to clear, mask and copy.
-            self.draw_view(cv, &pal, &view, ((CANVAS_W - vw) / 2.0, 0.0), pressed);
+            self.draw_view(cv, &pal, &view, ((CANVAS_W - vw) / 2.0, self.top()), pressed);
             #[cfg(test)]
             { self.profile[2] = profile_at.elapsed().as_secs_f64() * 1000.0; }
         } else if p > 0.004 {
@@ -2403,7 +2866,7 @@ impl Island {
                 _ => Canvas { pm: Pixmap::new(cv.width_px(), cv.height_px()).expect("layer"), k: cv.k },
             };
             layer.clear();
-            let origin = ((CANVAS_W - vw) / 2.0, 0.0);
+            let origin = ((CANVAS_W - vw) / 2.0, self.top());
             self.draw_view(&mut layer, &pal, &view, origin, pressed);
             #[cfg(test)]
             { self.profile[2] = profile_at.elapsed().as_secs_f64() * 1000.0; profile_at = Instant::now(); }
@@ -2432,6 +2895,7 @@ impl Island {
             volume: self.player_volume(),
         };
         let pc_ctl = (self.controls_pc(), self.cfg.modules.pc && self.model.target().is_some());
+        let dock = self.dock();
         let mut d = Draw { cv, fonts: &mut self.fonts, hits: &mut self.hits, pal, pointer: self.pointer, pressed };
         match view {
             View::Page(Page::Home) => draw_home(&mut d, &self.model, &self.cfg, body, media, self.seen_notifs, if self.cfg.modules.agents { self.agents } else { [Work::Gone; 2] }),
@@ -2439,7 +2903,9 @@ impl Island {
             View::Page(Page::Files) => draw_files(&mut d, &self.model, body),
             View::Page(Page::Notifs) => draw_notifs(&mut d, &self.model, body, &self.ui, self.clock),
             View::Page(Page::Clipboard) => draw_clipboard(&mut d, &self.model, body, self.copied),
-            View::Page(Page::Controls) => draw_controls(&mut d, &self.model, &self.cfg.controls, body, self.clock < self.wifi_confirm, &self.ui, pc_ctl),
+            View::Page(Page::Controls) => draw_controls(&mut d, &self.model, (&self.cfg.controls, &self.cfg.pc_controls), body, self.clock < self.wifi_confirm, &self.ui, pc_ctl),
+            View::Page(Page::Status) => draw_status(&mut d, body, &self.ui.stats),
+            View::Page(Page::Calendar) => draw_agenda(&mut d, body, self.ui.month, &self.focus),
             View::Call => draw_call(&mut d, &self.model, body),
             View::Offer => draw_offer(&mut d, &self.model, body),
             View::Transfer(id) => draw_transfer(&mut d, &self.model, body, id, self.clock, &self.ui.mosaic),
@@ -2457,7 +2923,7 @@ impl Island {
                             _ => Canvas { pm: Pixmap::new(d.cv.width_px(), d.cv.height_px()).expect("layer"), k: d.cv.k },
                         };
                         sc.clear();
-                        if let Some(p) = body_shape(body) {
+                        if let Some(p) = body_shape(body, dock) {
                             paint_body(&mut sc, &p, d.pal, body);
                             sc.stroke_path(&p, color(d.pal.fg, 0.10), 0.9, None);
                         }
@@ -2475,7 +2941,11 @@ impl Island {
 }
 
 /// The island's outline at size `pill`: bottom corners grow with it (14 on a slim bar, 32 on a full card), the ears follow.
-fn body_shape(pill: R) -> Option<tiny_skia::Path> {
+fn body_shape(pill: R, dock: bool) -> Option<tiny_skia::Path> {
+    if dock {
+        let radius = (pill.h / 2.0).min(MAX_RADIUS);
+        return super::gfx::squircle(pill, radius, super::gfx::squircle_n(radius, pill.h));
+    }
     let radius = (pill.h / 2.0).min(10.0 + pill.h * 0.16).min(MAX_RADIUS);
     super::gfx::notch(pill, radius, radius * 0.68)
 }
@@ -2693,30 +3163,43 @@ fn draw_home(d: &mut Draw, m: &Model, cfg: &IslandConfig, body: R, media: Option
             }
             None => {
                 d.cv.circle(c.0, c.1, 22.0, color(d.pal.chip, 1.0), None);
-                icon(d.cv, if pc_mode { Icon::Cast } else { Icon::Phone }, c.0, c.1, 22.0, color(d.pal.fg, 1.0), None);
+                icon(d.cv, if pc_mode { Icon::Desktop } else { Icon::Phone }, c.0, c.1, 22.0, color(d.pal.fg, 1.0), None);
             }
         }
-        d.add(R::new(body.x + PAD, y, body.w - 2.0 * PAD - 84.0, 48.0), if pc_mode && downloads > 0 { Act::Go(Page::Files) } else { Act::Device });
         let tx = body.x + PAD + 58.0;
         match m.target() {
             Some(p) => {
-                d.text_in(&p.name, tx, mid - 3.0, body.w - 2.0 * PAD - 58.0 - 92.0, 15.5, Weight::Bold, 1.0);
+                // The time on the right, the short date under it, on the same two lines as the phone's name and state.
+                let (date, hour, min) = tools::now();
+                let (time, day) = (format!("{hour}:{min:02}"), tools::short_date(date));
+                let right = body.right() - PAD - 4.0;
+                let col = d.fonts.measure(&time, 20.0, Weight::Bold).max(d.fonts.measure(&day, 12.5, Weight::Regular));
+                let tw = d.fonts.measure(&time, 20.0, Weight::Bold);
+                d.text(&time, right - tw, mid - 1.0, 20.0, Weight::Bold, 1.0);
+                let dw = d.fonts.measure(&day, 12.5, Weight::Regular);
+                d.text(&day, right - dw, mid + 15.0, 12.5, Weight::Regular, 0.6);
+                if cfg.modules.pc {
+                    d.add(R::new(right - col - 8.0, y, col + 12.0, 48.0), Act::Go(Page::Calendar));
+                }
+                let room = right - col - 16.0 - tx;
+                d.add(R::new(body.x + PAD, y, room + 58.0, 48.0), Act::Device);
+                d.text_in(&p.name, tx, mid - 3.0, room, 15.5, Weight::Bold, 1.0);
                 let multi = m.phones().len() > 1;
                 let sub = if multi { t("Conectado · toca para cambiar", "Connected · tap to switch") } else { t("Conectado", "Connected") };
-                d.text(sub, tx, mid + 15.0, 12.5, Weight::Regular, 0.6);
-                if let Some(i) = m.info.get(&p.id).filter(|i| i.battery >= 0) {
-                    let bx = body.right() - PAD - 74.0;
+                let sw = d.fonts.measure(sub, 12.5, Weight::Regular);
+                d.text_in(sub, tx, mid + 15.0, room, 12.5, Weight::Regular, 0.6);
+                // The battery follows the state, small: a glyph filled to the level and the number.
+                if let Some(i) = m.info.get(&p.id).filter(|i| i.battery >= 0 && sw + 62.0 < room) {
+                    let (bx, by, k) = (tx + sw + 16.0, mid + 10.5, 16.0 / 24.0);
                     let level = i.battery.clamp(0, 100) as f32 / 100.0;
-                    icon(d.cv, Icon::Battery, bx + 12.0, mid, 24.0, color(d.pal.fg, 0.9), None);
-                    let col = if i.charging { SUCCESS } else if level < 0.2 { DANGER } else { d.pal.fg };
-                    d.cv.squircle(R::new(bx + 4.5, mid - 3.5, 13.0 * level.max(0.04), 7.0), 1.5, color(col, 1.0), None);
-                    if i.charging {
-                        icon(d.cv, Icon::Bolt, bx + 11.0, mid, 10.0, color(d.pal.bg, 1.0), None);
-                    }
-                    d.text(&format!("{}%", i.battery), bx + 30.0, mid + 5.0, 13.5, Weight::Medium, 1.0);
+                    icon(d.cv, Icon::Battery, bx, by, 16.0, color(d.pal.fg, 0.6), None);
+                    let ink = if i.charging { SUCCESS } else if level < 0.2 { DANGER } else { d.pal.fg };
+                    d.cv.squircle(R::new(bx - 7.5 * k, by - 3.5 * k, 13.0 * k * level.max(0.04), 7.0 * k), 1.0, color(ink, if i.charging || level < 0.2 { 1.0 } else { 0.6 }), None);
+                    d.text(&format!("{}%", i.battery), bx + 11.0, mid + 15.0, 12.5, Weight::Regular, 0.6);
                 }
             }
             None if pc_mode => {
+                d.add(R::new(body.x + PAD, y, body.w - 2.0 * PAD - 84.0, 48.0), Act::Go(if downloads > 0 { Page::Files } else { Page::Calendar }));
                 let mut parts: Vec<String> = Vec::new();
                 for a in [Agent::Claude, Agent::Codex] {
                     if agents[a as usize] == Work::Working {
@@ -2726,11 +3209,17 @@ fn draw_home(d: &mut Draw, m: &Model, cfg: &IslandConfig, body: R, media: Option
                 if downloads > 0 {
                     parts.push(format!("{downloads} {}", if downloads == 1 { t("descarga", "download") } else { t("descargas", "downloads") }));
                 }
-                let sub = if parts.is_empty() { t("Conecta un teléfono para más funciones", "Connect a phone for more").to_string() } else { parts.join(" · ") };
-                d.text(t("Este equipo", "This computer"), tx, mid - 3.0, 15.5, Weight::Bold, 1.0);
-                d.text_in(&sub, tx, mid + 15.0, body.w - 2.0 * PAD - 58.0, 12.5, Weight::Regular, 0.6);
+                let (date, hour, min) = tools::now();
+                parts.insert(0, t("Este equipo", "This computer").to_string());
+                let sub = parts.join(" · ");
+                let time = format!("{hour}:{min:02}");
+                let w = d.fonts.measure(&time, 20.0, Weight::Bold);
+                d.text(&time, body.right() - PAD - 4.0 - w, mid + 7.0, 20.0, Weight::Bold, 1.0);
+                d.text_in(&tools::long_date(date), tx, mid - 3.0, body.w - 2.0 * PAD - 58.0 - w - 16.0, 15.5, Weight::Bold, 1.0);
+                d.text_in(&sub, tx, mid + 15.0, body.w - 2.0 * PAD - 58.0 - w - 16.0, 12.5, Weight::Regular, 0.6);
             }
             None => {
+                d.add(R::new(body.x + PAD, y, body.w - 2.0 * PAD - 84.0, 48.0), Act::Device);
                 d.text(t("Sin teléfono conectado", "No phone connected"), tx, mid - 3.0, 15.5, Weight::Bold, 1.0);
                 d.text(t("Abre Alero para vincular uno", "Open Alero to pair one"), tx, mid + 15.0, 12.5, Weight::Regular, 0.6);
             }
@@ -3056,6 +3545,20 @@ fn dashed(d: &mut Draw, r: R, c: Rgb, alpha: f32) {
 fn draw_notifs(d: &mut Draw, m: &Model, body: R, ui: &Ui, clock: f64) {
     back(d, body);
     header(d, body, t("Notificaciones", "Notifications"));
+    if ui.win_denied {
+        let x = if m.notifs.is_empty() { 38.0 } else { 76.0 };
+        d.round((body.right() - PAD - 15.0 - x, body.y + 27.0), 30.0, Icon::Desktop, Act::NotifCenter, None, d.pal.fg);
+    }
+    if !m.notifs.is_empty() {
+        d.round((body.right() - PAD - 15.0 - 38.0, body.y + 27.0), 30.0, Icon::Broom, Act::NotifClear, None, d.pal.fg);
+        // Where the list is, when there is more than it shows.
+        let n = m.notifs.len();
+        if n > NOTIF_ROWS {
+            let track = R::new(body.right() - 6.5, body.y + 56.0, 3.0, body.h - 72.0);
+            let h = track.h * NOTIF_ROWS as f32 / n as f32;
+            d.cv.squircle(R::new(track.x, track.y + (track.h - h) * ui.notif_top as f32 / (n - NOTIF_ROWS) as f32, 3.0, h), 1.5, color(d.pal.fg, 0.28), None);
+        }
+    }
     if m.notifs.is_empty() {
         // Centred in the space under the header (48 .. bottom).
         let mid = body.y + 48.0 + (body.h - 48.0) / 2.0;
@@ -3063,7 +3566,7 @@ fn draw_notifs(d: &mut Draw, m: &Model, body: R, ui: &Ui, clock: f64) {
         d.cv.text_centered(d.fonts, t("Sin notificaciones", "No notifications"), body.cx(), mid + 22.0, 13.5, Weight::Medium, d.pal.fg, 0.6);
         return;
     }
-    for (i, n) in m.notifs.iter().take(4).enumerate() {
+    for (i, n) in m.notifs.iter().skip(ui.notif_top).take(NOTIF_ROWS).enumerate() {
         let key = n.key.as_str();
         let replying = ui.replying.as_deref() == Some(key);
         let h = if replying { 132.0 } else { 50.0 };
@@ -3313,6 +3816,54 @@ fn control_keys(list: &str, adb: bool) -> Vec<&'static str> {
         .collect()
 }
 
+/// Every control of this computer, in the default order.
+pub const PC_CONTROLS: [&str; 10] = ["wifi", "bt", "night", "mic", "notifs", "settings", "sync", "lock", "sleep", "shot"];
+/// One row to begin with: the actions are also in the state tab.
+pub const PC_DEFAULT: &str = "wifi,bt,night,mic";
+
+/// This computer's tabs, in order; the wheel walks them.
+const TABS: [(Page, Icon, (&str, &str)); 3] = [
+    (Page::Controls, Icon::Sliders, ("Control", "Control")),
+    (Page::Status, Icon::Desktop, ("Estado", "Status")),
+    (Page::Calendar, Icon::Calendar, ("Agenda", "Agenda")),
+];
+/// Where a tab's content begins, under the strip.
+const TAB_H: f32 = 60.0;
+/// Width of the agenda's calendar; the focus timer has the rest.
+const CAL_W: f32 = 320.0;
+
+/// The strip of tabs: the one on screen says its name, as in the phone app's bar.
+fn tabs(d: &mut Draw, body: R, on: Page) {
+    let mut x = body.x + PAD;
+    let y = body.y + 10.0;
+    for (p, ic, label) in &TABS {
+        let here = *p == on;
+        let label = t(label.0, label.1);
+        let w = if here { 42.0 + d.fonts.measure(label, 13.0, Weight::Bold) } else { 34.0 };
+        let r = R::new(x, y, w, 34.0);
+        if here {
+            d.cv.squircle(r, 17.0, color(d.pal.accent, 1.0), None);
+            icon_filled(d.cv, *ic, r.x + 18.0, r.cy(), 17.0, color(d.pal.on_accent, 1.0), None);
+            d.cv.text(d.fonts, label, r.x + 31.0, r.cy() + 4.7, 13.0, Weight::Bold, d.pal.on_accent, 1.0);
+        } else {
+            d.round((r.cx(), r.cy()), 34.0, *ic, Act::Tab(p.clone()), None, d.pal.fg);
+        }
+        x = r.right() + 8.0;
+    }
+    back(d, body);
+}
+
+/// Height the brightness slider adds under the volume's.
+const BRIGHT_ROW: f32 = 34.0;
+
+/// The ones the user chose, in their order; what only Windows has, only there.
+fn pc_control_keys(list: &str) -> Vec<&'static str> {
+    list.split(',')
+        .filter_map(|k| PC_CONTROLS.into_iter().find(|x| *x == k.trim()))
+        .filter(|k| cfg!(windows) || !matches!(*k, "wifi" | "bt" | "night" | "settings"))
+        .collect()
+}
+
 /// Where the tiles end: rows of four 62-high tiles, 8 apart, under the 48 of the header.
 fn controls_top(n: usize) -> f32 {
     let rows = n.div_ceil(4);
@@ -3336,39 +3887,184 @@ fn source_switch(d: &mut Draw, x: f32, y: f32, pc: bool, act: Act) {
 }
 
 /// This computer's controls: microphone, lock, sleep, screenshot, and the output volume with its mute.
-fn draw_pc_controls(d: &mut Draw, body: R, ui: &Ui) {
+fn draw_pc_controls(d: &mut Draw, m: &Model, list: &str, body: R, ui: &Ui) {
+    let top = body.y + TAB_H;
     let mic = ui.pc_mic_muted.unwrap_or(false);
-    let tiles = [
-        ("pcmic", Icon::MicOff, if mic { t("Mic apagado", "Mic off") } else { t("Micrófono", "Microphone") }, mic, Act::Pc("mic")),
-        ("pclock", Icon::Lock, t("Bloquear", "Lock"), false, Act::Pc("lock")),
-        ("pcsleep", Icon::Moon, t("Suspender", "Sleep"), false, Act::Pc("sleep")),
-        ("pcshot", Icon::Screenshot, t("Captura", "Screenshot"), false, Act::Pc("shot")),
-    ];
+    let s = ui.pc.clone().unwrap_or_default();
+    let keys = pc_control_keys(list);
     let tile_w = (body.w - 2.0 * PAD - 3.0 * 8.0) / 4.0;
-    for (i, (k, ic, label, on, act)) in tiles.into_iter().enumerate() {
-        tile(d, R::new(body.x + PAD + i as f32 * (tile_w + 8.0), body.y + 48.0, tile_w, 62.0), ic, label, on, act, ui.tiles.get(k), false);
+    for (i, k) in keys.iter().enumerate() {
+        let (fx, ic, label, on, act) = match *k {
+            "wifi" => ("pcwifi", Icon::Wifi, "Wi-Fi", s.wifi == Some(true), Act::PcTool("wifi")),
+            "bt" => ("pcbt", Icon::Bluetooth, "Bluetooth", s.bt == Some(true), Act::PcTool("bt")),
+            "night" => ("pcnight", Icon::Night, t("Luz nocturna", "Night light"), s.night == Some(true), Act::PcTool("night")),
+            "notifs" => ("pcnotifs", Icon::Bell, t("Avisos", "Notices"), false, if ui.win_denied && m.notifs.is_empty() { Act::NotifCenter } else { Act::Go(Page::Notifs) }),
+            "settings" => ("pcset", Icon::Settings, t("Ajustes", "Settings"), false, Act::PcTool("settings")),
+            "sync" => ("pcsync", Icon::Sync, t("Sincronizar", "Sync"), false, Act::PcTool("sync")),
+            "mic" => ("pcmic", if mic { Icon::MicOff } else { Icon::Mic }, if mic { t("Mic apagado", "Mic off") } else { t("Micrófono", "Microphone") }, mic, Act::Pc("mic")),
+            "lock" => ("pclock", Icon::Lock, t("Bloquear", "Lock"), false, Act::Pc("lock")),
+            "sleep" => ("pcsleep", Icon::Sleep, t("Suspender", "Sleep"), false, Act::Pc("sleep")),
+            _ => ("pcshot", Icon::Screenshot, t("Captura", "Screenshot"), false, Act::Pc("shot")),
+        };
+        let r = R::new(body.x + PAD + (i % 4) as f32 * (tile_w + 8.0), top + (i / 4) as f32 * 70.0, tile_w, 62.0);
+        tile(d, r, ic, label, on, act, ui.tiles.get(fx), false);
+        if *k == "notifs" && !m.notifs.is_empty() {
+            d.cv.circle(r.cx() + 12.0, r.y + 13.0, 4.0, color(d.pal.accent, 1.0), None);
+        }
     }
-    let track = R::new(body.x + PAD + 30.0, body.y + controls_top(4) + 22.0, body.w - 2.0 * PAD - 30.0, 10.0);
     let fg = d.pal.fg;
-    d.round((body.x + PAD + 10.0, track.cy()), 26.0, if ui.pc_out_muted == Some(true) { Icon::Mute } else { Icon::Volume }, Act::Pc("mute"), None, fg);
-    let f = ui.pc_volume.unwrap_or(0.0).clamp(0.0, 1.0);
-    let accent = d.pal.accent;
-    d.bar(track, f, accent);
-    d.cv.circle(track.x + (track.w * f).clamp(5.0, track.w - 5.0), track.cy(), 7.0, color(fg, 1.0), None);
-    d.add(R::new(track.x, track.y - 10.0, track.w, track.h + 20.0), Act::PcVol);
-    d.text(t("Volumen del equipo", "Computer volume"), track.x, track.bottom() + 17.0, 12.5, Weight::Regular, 0.5);
+    let mut y = top + controls_top(keys.len()) - 48.0 + 22.0;
+    let mut slider = |d: &mut Draw, ic: Icon, f: f32, act: Act, button: Option<Act>| {
+        let track = R::new(body.x + PAD + 30.0, y, body.w - 2.0 * PAD - 30.0, 10.0);
+        let c = (body.x + PAD + 10.0, track.cy());
+        match button {
+            Some(b) => d.round(c, 26.0, ic, b, None, fg),
+            None => icon(d.cv, ic, c.0, c.1, 18.0, color(fg, 0.85), None),
+        }
+        let f = f.clamp(0.0, 1.0);
+        let accent = d.pal.accent;
+        d.bar(track, f, accent);
+        d.cv.circle(track.x + (track.w * f).clamp(5.0, track.w - 5.0), track.cy(), 7.0, color(fg, 1.0), None);
+        d.add(R::new(track.x, track.y - 10.0, track.w, track.h + 20.0), act);
+        y += BRIGHT_ROW;
+    };
+    slider(d, if ui.pc_out_muted == Some(true) { Icon::Mute } else { Icon::Volume }, ui.pc_volume.unwrap_or(0.0), Act::PcVol, Some(Act::Pc("mute")));
+    if let Some(b) = s.brightness {
+        slider(d, Icon::Brightness, b, Act::PcBright, None);
+    }
 }
 
-fn draw_controls(d: &mut Draw, m: &Model, list: &str, body: R, wifi_confirm: bool, ui: &Ui, (pc, switch): (bool, bool)) {
+/// The month `by` months from today's.
+fn calendar_month(by: i32) -> (i32, u32) {
+    let (today, ..) = tools::now();
+    tools::shift(today.year, today.month, by)
+}
+
+/// How this computer is doing, and what can be done with it.
+fn draw_status(d: &mut Draw, body: R, s: &Stats) {
+    tabs(d, body, Page::Status);
+    let part = |v: Option<(u64, u64)>| v.filter(|(_, t)| *t > 0).map(|(u, t)| u as f32 / t as f32);
+    let gb = |v: Option<(u64, u64)>| v.map_or(String::new(), |(u, t)| format!("{:.0}/{:.0} GB", u as f64 / (1u64 << 30) as f64, t as f64 / (1u64 << 30) as f64));
+    let mut rings: Vec<(&str, Option<f32>, String, Rgb)> = Vec::new();
+    let load = |f: Option<f32>, accent: Rgb| if f.is_some_and(|f| f > 0.9) { DANGER } else { accent };
+    let accent = d.pal.accent;
+    if let Some((level, charging)) = s.battery {
+        let f = level.min(100) as f32 / 100.0;
+        let c = if charging { SUCCESS } else if f < 0.2 { DANGER } else { accent };
+        rings.push((t("Batería", "Battery"), Some(f), if charging { t("Cargando", "Charging").into() } else { String::new() }, c));
+    }
+    rings.push(("CPU", s.cpu, String::new(), load(s.cpu, accent)));
+    let (ram, disk) = (part(s.ram), part(s.disk));
+    rings.push((t("Memoria", "Memory"), ram, gb(s.ram), load(ram, accent)));
+    rings.push((t("Disco", "Disk"), disk, gb(s.disk), load(disk, accent)));
+    let w = (body.w - 2.0 * PAD) / rings.len() as f32;
+    for (i, (name, f, sub, tint)) in rings.into_iter().enumerate() {
+        let c = (body.x + PAD + w * (i as f32 + 0.5), body.y + TAB_H + 34.0);
+        d.cv.ring(c.0, c.1, 26.0, color(d.pal.fg, 0.14), 5.0, None);
+        if let Some(p) = f.filter(|f| *f > 0.004).and_then(|f| airdrop::arc(c, 26.0, -std::f32::consts::FRAC_PI_2, f.min(0.999) * std::f32::consts::TAU)) {
+            d.cv.stroke_path(&p, color(tint, 1.0), 5.0, None);
+        }
+        let n = f.map_or("–".to_string(), |f| format!("{:.0}%", f * 100.0));
+        d.cv.text_centered(d.fonts, &n, c.0, c.1 + 4.8, 13.5, Weight::Bold, d.pal.fg, 1.0);
+        d.cv.text_centered(d.fonts, name, c.0, c.1 + 46.0, 12.5, Weight::Medium, d.pal.fg, 0.9);
+        if !sub.is_empty() {
+            d.cv.text_centered(d.fonts, &sub, c.0, c.1 + 61.0, 11.0, Weight::Regular, d.pal.fg, 0.5);
+        }
+    }
+    let mut acts = vec![
+        (Icon::Screenshot, t("Captura", "Screenshot"), Act::Pc("shot")),
+        (Icon::Sync, t("Sincronizar", "Sync"), Act::PcTool("sync")),
+        (Icon::Sleep, t("Suspender", "Sleep"), Act::Pc("sleep")),
+        (Icon::Lock, t("Bloquear", "Lock"), Act::Pc("lock")),
+    ];
+    if cfg!(windows) {
+        acts.insert(0, (Icon::Settings, t("Ajustes", "Settings"), Act::PcTool("settings")));
+    }
+    let slot = (body.w - 2.0 * PAD) / acts.len() as f32;
+    for (i, (ic, name, act)) in acts.into_iter().enumerate() {
+        let cx = body.x + PAD + slot * (i as f32 + 0.5);
+        d.round((cx, body.bottom() - 54.0), 40.0, ic, act, None, d.pal.fg);
+        d.cv.text_centered(d.fonts, name, cx, body.bottom() - 18.0, 11.0, Weight::Medium, d.pal.fg, 0.7);
+    }
+}
+
+/// The month, Monday first and today filled; beside it, the focus timer.
+fn draw_agenda(d: &mut Draw, body: R, by: i32, f: &Focus) {
+    tabs(d, body, Page::Calendar);
+    let (today, ..) = tools::now();
+    let (year, month) = calendar_month(by);
+    let (fg, top) = (d.pal.fg, body.y + TAB_H);
+    let cal = R::new(body.x + PAD, top, CAL_W - PAD, 0.0);
+    let col = cal.w / 7.0;
+    d.text(&tools::month_title(year, month), cal.x + col * 0.5 - 5.0, top + 18.0, 14.5, Weight::Bold, 1.0);
+    d.round((cal.right() - col * 0.5, top + 13.0), 26.0, Icon::Forward, Act::Month(1), None, fg);
+    d.round((cal.right() - col * 0.5 - 32.0, top + 13.0), 26.0, Icon::Back, Act::Month(-1), None, fg);
+    if by != 0 {
+        d.round((cal.right() - col * 0.5 - 64.0, top + 13.0), 26.0, Icon::Calendar, Act::Month(0), None, fg);
+    }
+    for (i, l) in tools::day_letters().into_iter().enumerate() {
+        d.cv.text_centered(d.fonts, l, cal.x + col * (i as f32 + 0.5), top + 46.0, 11.5, Weight::Medium, fg, 0.45);
+    }
+    let first = tools::weekday(tools::Date { year, month, day: 1 });
+    for day in 1..=tools::days_in(year, month) {
+        let at = first + day - 1;
+        let (cx, cy) = (cal.x + col * ((at % 7) as f32 + 0.5), top + 68.0 + 32.0 * (at / 7) as f32);
+        let now = by == 0 && day == today.day;
+        if now {
+            d.cv.circle(cx, cy, 14.0, color(d.pal.accent, 1.0), None);
+        }
+        let c = if now { d.pal.on_accent } else { fg };
+        let a = if now { 1.0 } else if at % 7 >= 5 { 0.5 } else { 0.9 };
+        d.cv.text_centered(d.fonts, &day.to_string(), cx, cy + 4.7, 13.0, if now { Weight::Bold } else { Weight::Medium }, c, a);
+    }
+    let x = body.x + CAL_W + 14.0;
+    d.cv.squircle(R::new(x - 7.0, top, 1.0, body.bottom() - 22.0 - top), 0.5, color(fg, 0.10), None);
+    draw_focus(d, R::new(x, top, body.right() - PAD - x, body.bottom() - top), f);
+}
+
+/// The focus timer: what is left in a ring, and its buttons.
+fn draw_focus(d: &mut Draw, r: R, f: &Focus) {
+    let now = Instant::now();
+    let c = (r.cx(), r.y + 56.0);
+    let (tint, rad) = (if f.on_break { SUCCESS } else { d.pal.accent }, 50.0);
+    d.cv.ring(c.0, c.1, rad, color(d.pal.fg, 0.14), 6.0, None);
+    let gone = f.fraction(now);
+    if gone < 0.999 {
+        if let Some(p) = airdrop::arc(c, rad, -std::f32::consts::FRAC_PI_2 + gone * std::f32::consts::TAU, ((1.0 - gone) * std::f32::consts::TAU).max(0.02)) {
+            d.cv.stroke_path(&p, color(tint, 1.0), 6.0, None);
+        }
+    }
+    d.cv.text_centered(d.fonts, &tools::clock_text(f.left(now)), c.0, c.1 + 5.0, 22.0, Weight::Bold, d.pal.fg, 1.0);
+    let sub = if f.on_break { t("Descanso", "Break") } else if !f.running() && f.begun() { t("En pausa", "Paused") } else { "Pomodoro" };
+    d.cv.text_centered(d.fonts, sub, c.0, c.1 + 22.0, 10.5, Weight::Medium, d.pal.fg, 0.55);
+    let (fg, accent, on, chip) = (d.pal.fg, d.pal.accent, d.pal.on_accent, d.pal.chip);
+    let w = (r.w - 12.0) / 3.0;
+    for (i, m) in tools::WORK.into_iter().enumerate() {
+        let (bg, ink) = if m == f.minutes { (mix(chip, accent, 0.45), fg) } else { (chip, fg) };
+        d.pill(R::new(r.x + i as f32 * (w + 6.0), r.y + 116.0, w, 26.0), &format!("{m} min"), Act::FocusSet(m), bg, ink);
+    }
+    let y = r.y + 173.0;
+    d.round((c.0 - 48.0, y), 34.0, Icon::Reset, Act::FocusReset, None, fg);
+    d.round((c.0, y), 42.0, if f.running() { Icon::Pause } else { Icon::Play }, Act::FocusToggle, Some(accent), on);
+    d.round((c.0 + 48.0, y), 34.0, Icon::Next, Act::FocusSkip, None, fg);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_controls(d: &mut Draw, m: &Model, (list, pc_list): (&str, &str), body: R, wifi_confirm: bool, ui: &Ui, (pc, switch): (bool, bool)) {
+    if pc {
+        tabs(d, body, Page::Controls);
+        if switch {
+            // The phone's controls are one tap away.
+            d.round((body.right() - PAD - 15.0 - 40.0, body.y + 27.0), 30.0, Icon::Phone, Act::ControlsSource, None, d.pal.fg);
+        }
+        draw_pc_controls(d, m, pc_list, body, ui);
+        return;
+    }
     back(d, body);
     if switch {
         source_switch(d, body.x + PAD, body.y + 16.0, pc, Act::ControlsSource);
     } else {
-        header(d, body, if pc { t("Controles de este equipo", "This computer's controls") } else { t("Controles del teléfono", "Phone controls") });
-    }
-    if pc {
-        draw_pc_controls(d, body, ui);
-        return;
+        header(d, body, t("Controles del teléfono", "Phone controls"));
     }
     let fx = &ui.tiles;
     let Some(id) = m.target_id() else {
@@ -3442,9 +4138,117 @@ fn badged(d: &mut Draw, pic: &Image, radius: f32, app: Option<&Image>, r: R, a: 
     }
 }
 
-fn draw_live(d: &mut Draw, m: &Model, pref: Option<bool>, l: Live, pill: R, a: f32, clock: f64, lyric: &(String, String, f32), look: (f32, f32, f32), mo: &Mosaic) {
+/// Width of the compact player's waveform (six bars).
+const WAVE_W: f32 = 6.0 * 4.6 - 2.2;
+
+/// The song's colour, from its cover: a 24×24 sample, more saturated and never too dark to read on black.
+fn cover_tint(img: &super::gfx::Image) -> Option<Rgb> {
+    let (w, h) = (img.w as usize, img.h as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut acc = [0f32; 3];
+    let mut n = 0f32;
+    for sy in 0..24 {
+        for sx in 0..24 {
+            let i = ((sy * h / 24) * w + sx * w / 24) * 4;
+            let px = &img.data[i..i + 4];
+            // Near-black and near-white pixels (borders, text) say little about the colour.
+            let (hi, lo) = (px[0].max(px[1]).max(px[2]), px[0].min(px[1]).min(px[2]));
+            if px[3] < 128 || hi < 30 || lo > 230 {
+                continue;
+            }
+            let weight = 1.0 + (hi - lo) as f32 / 64.0;
+            for c in 0..3 {
+                acc[c] += px[c] as f32 * weight;
+            }
+            n += weight;
+        }
+    }
+    if n == 0.0 {
+        return None;
+    }
+    let m = acc.map(|v| v / n);
+    let grey = (m[0] + m[1] + m[2]) / 3.0;
+    let sat = m.map(|v| grey + (v - grey) * 1.7);
+    // Lift dark covers so the bars glow on the black body.
+    let top = sat.iter().cloned().fold(1.0f32, f32::max);
+    let lift = if top < 200.0 { 200.0 / top } else { 1.0 };
+    Some(sat.map(|v| (v * lift).clamp(0.0, 255.0) as u8))
+}
+
+/// The music's waveform (Dynamic Island style): `n` slim bars around `cx`, taller in the middle and brighter there,
+/// each rising and falling at its own pace (three waves per bar, so it never reads as a loop).
+#[allow(clippy::too_many_arguments)]
+fn waveform(d: &mut Draw, cx: f32, cy: f32, n: usize, max_h: f32, tint: Rgb, clock: f64, a: f32) {
+    // On whole device pixels: a slim bar on a half pixel blurs thinner than its neighbours and shimmers.
+    let px = d.cv.k;
+    let snap = |v: f32| (v * px).round() / px;
+    let (w, step) = (snap(2.4).max(1.0 / px), 4.6);
+    let x0 = cx - (n as f32 * step - 2.2) / 2.0;
+    let t = clock as f32;
+    for i in 0..n {
+        let k = i as f32;
+        let env = (std::f32::consts::PI * (k + 0.5) / n as f32).sin().powf(0.7);
+        let wave = 0.5 + 0.28 * (t * (5.3 + k * 1.1) + k * 1.9).sin() + 0.14 * (t * (8.9 - k * 0.7) + k * 2.6).sin() + 0.08 * (t * 13.1 + k * 4.2).sin();
+        let h = snap(3.0 + (max_h - 3.0) * env * wave.clamp(0.08, 1.0));
+        let x = snap(x0 + k * step);
+        d.cv.squircle(R::new(x, snap(cy - h / 2.0), w, h), w / 2.0, color(tint, a * (0.45 + 0.55 * env)), None);
+    }
+}
+
+/// The second bubble's content. Music: only its waveform, in the cover's colour. The timer: its ring. Anything else:
+/// one glyph.
+#[allow(clippy::too_many_arguments)]
+fn draw_second(d: &mut Draw, m: &Model, pref: Option<bool>, l: Live, b: R, a: f32, clock: f64, focus: &Focus) {
+    let c = (b.cx(), b.y + b.h / 2.0);
+    let r = b.h * 0.3;
+    let glyph = |d: &mut Draw, ic: Icon, tint: Rgb| icon(d.cv, ic, c.0, c.1, r * 1.5, color(tint, a), None);
+    let tau = std::f32::consts::TAU;
+    let top = -std::f32::consts::FRAC_PI_2;
+    match l {
+        Live::Media | Live::Lyric => {
+            let tint = pick_media(m, pref).and_then(|(md, _)| md.art.as_ref()).and_then(cover_tint).unwrap_or(d.pal.accent);
+            waveform(d, c.0, c.1, 5, b.h * 0.52, tint, clock, a);
+        }
+        Live::Focus | Live::FocusEnd(_) => {
+            let tint = if focus.on_break { SUCCESS } else { d.pal.accent };
+            d.cv.ring(c.0, c.1, r, color(d.pal.fg, 0.16 * a), 2.4, None);
+            if let Some(p) = airdrop::arc(c, r, top, (1.0 - focus.fraction(Instant::now())).max(0.02) * tau) {
+                d.cv.stroke_path(&p, color(tint, a), 2.4, None);
+            }
+        }
+        Live::Call | Live::CallEnded(_) => glyph(d, Icon::Call, SUCCESS),
+        Live::Xfer => glyph(d, Icon::Send, d.pal.accent),
+        Live::Charging(_) => glyph(d, Icon::Bolt, SUCCESS),
+        Live::Agent(_) | Live::AgentDone(_) => glyph(d, Icon::Desktop, d.pal.fg),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_live(d: &mut Draw, m: &Model, pref: Option<bool>, l: Live, pill: R, a: f32, clock: f64, lyric: &(String, String, f32), look: (f32, f32, f32), mo: &Mosaic, focus: &Focus) {
     let cy = pill.cy();
     match l {
+        Live::Focus => {
+            let now = Instant::now();
+            let tint = if focus.on_break { SUCCESS } else { d.pal.accent };
+            let c = (pill.x + 20.0, cy);
+            d.cv.ring(c.0, c.1, 8.0, color(d.pal.fg, 0.16 * a), 2.4, None);
+            if let Some(p) = airdrop::arc(c, 8.0, -std::f32::consts::FRAC_PI_2, (1.0 - focus.fraction(now)).max(0.02) * std::f32::consts::TAU) {
+                d.cv.stroke_path(&p, color(tint, a), 2.4, None);
+            }
+            let s = tools::clock_text(focus.left(now));
+            let w = d.fonts.measure(&s, 15.0, Weight::Bold);
+            d.cv.text(d.fonts, &s, pill.right() - 18.0 - w, cy + 5.2, 15.0, Weight::Bold, d.pal.fg, a);
+        }
+        Live::FocusEnd(worked) => {
+            let c = (pill.x + 24.0, cy);
+            d.cv.circle(c.0, c.1, 11.0, color(SUCCESS, a), None);
+            icon(d.cv, Icon::Check, c.0, c.1, 14.0, color([255, 255, 255], a), None);
+            let s = if worked { t("Buen trabajo: toca descansar", "Well done: time for a break") } else { t("Fin del descanso", "Break is over") };
+            let s = d.fonts.fit(s, 15.0, Weight::Medium, pill.right() - 16.0 - (pill.x + 44.0));
+            d.cv.text(d.fonts, &s, pill.x + 44.0, cy + 5.2, 15.0, Weight::Medium, d.pal.fg, a);
+        }
         Live::Lyric => {
             draw_cover(d, pick_media(m, pref).map(|(md, _)| md), R::new(pill.x + 10.0, cy - 13.0, 26.0, 26.0), a);
             let (now, before, e) = (&lyric.0, &lyric.1, lyric.2);
@@ -3464,23 +4268,12 @@ fn draw_live(d: &mut Draw, m: &Model, pref: Option<bool>, l: Live, pill: R, a: f
             if let Some(md) = md {
                 let title = if md.title.is_empty() { &md.artist } else { &md.title };
                 let x = left.right() + 12.0;
-                let max = pill.right() - 14.0 - 4.0 * 5.5 - 12.0 - x;
+                let max = pill.right() - 14.0 - WAVE_W - 12.0 - x;
                 let line = d.fonts.fit(title, 15.0, Weight::Medium, max);
                 d.cv.text(d.fonts, &line, x, cy + 5.2, 15.0, Weight::Medium, d.pal.fg, a);
             }
-            // Four bars that dance, each at its own pace: two waves per bar so they never look like a loop.
-            // On whole device pixels: a 3 px bar on a half pixel blurs thinner than its neighbours and shimmers.
-            let px = d.cv.k;
-            let snap = |v: f32| (v * px).round() / px;
-            let w = snap(3.0).max(1.0 / px);
-            for i in 0..4 {
-                let k = i as f32;
-                let t = clock as f32;
-                let wave = 0.5 + 0.3 * (t * (6.1 + k * 1.3) + k * 1.7).sin() + 0.2 * (t * (9.7 - k * 0.9) + k * 2.9).sin();
-                let h = snap(4.0 + 12.0 * wave.clamp(0.0, 1.0));
-                let x = snap(pill.right() - 14.0 - (3 - i) as f32 * 5.5 - 1.5);
-                d.cv.squircle(R::new(x, snap(cy - h / 2.0), w, h), w / 2.0, color(d.pal.accent, a), None);
-            }
+            let tint = md.and_then(|md| md.art.as_ref()).and_then(cover_tint).unwrap_or(d.pal.accent);
+            waveform(d, pill.right() - 14.0 - WAVE_W / 2.0, cy, 6, 18.0, tint, clock, a);
         }
         Live::Xfer => {
             let Some(b) = m.batches.shown(clock, LINGER) else { return };
@@ -4735,7 +5528,7 @@ mod tests {
         run(&mut i, 0.8);
         let mut cv = i.new_canvas(1.0);
         i.render(&mut cv);
-        assert!(i.hits.iter().any(|h| h.act == Act::Pc("sleep")) && i.hits.iter().any(|h| h.act == Act::PcVol));
+        assert!(i.hits.iter().any(|h| h.act == Act::Pc("mic")) && i.hits.iter().any(|h| h.act == Act::PcVol));
         assert_eq!(i.take_cmds().iter().filter(|c| **c == Cmd::AskPcVolume).count(), 1, "asked once per visit");
         with_phone(&mut i);
         assert!(!i.controls_pc(), "a phone connected: its controls, unless the switch says otherwise");
@@ -4743,6 +5536,269 @@ mod tests {
         assert!(i.controls_pc());
         i.cfg.modules.pc = false;
         assert!(!i.controls_pc(), "module off: as before");
+    }
+
+    #[test]
+    fn a_connected_phone_has_the_time_beside_it() {
+        let mut i = island();
+        let home = View::Page(Page::Home);
+        let (_, offline) = i.size_of(&home);
+        run(&mut i, 7.0);
+        feed(&mut i, peer_event("p", true));
+        with_phone(&mut i);
+        assert_eq!(i.size_of(&home).1, offline);
+        run(&mut i, 2.0);
+        assert!(i.is_open() && i.shown == home);
+        let mut cv = i.new_canvas(1.0);
+        i.render(&mut cv);
+        let calendar = i.hits.iter().find(|h| h.act == Act::Go(Page::Calendar)).unwrap();
+        let phone = i.hits.iter().find(|h| h.act == Act::Device).unwrap();
+        assert!(phone.r.right() <= calendar.r.x && (phone.r.y - calendar.r.y).abs() < 0.5);
+        run(&mut i, LINK_SECS + 1.0);
+        assert!(!i.is_open());
+    }
+
+    #[test]
+    fn smart_and_auto_leave_nothing_on_screen_and_come_back() {
+        let mut i = Island::new(IslandConfig::default());
+        run(&mut i, 0.5);
+        assert!(i.update(0.016).visible);
+        i.cfg.behavior = "smart".into();
+        run(&mut i, 1.0);
+        assert!(i.update(0.016).visible, "smart, over the desktop: as always");
+        i.set_covering(true);
+        run(&mut i, 2.0);
+        assert!(!i.update(0.016).visible, "a window came under it");
+        i.set_zone(true, false, 0.01);
+        assert!(i.update(0.016).visible, "the pointer calls it back");
+        let first = i.pill().h;
+        i.update(0.016);
+        assert!(first > 0.0 && first < i.pill().h && i.pill().h < i.h.target);
+        i.set_zone(false, false, 0.01);
+        i.set_covering(false);
+        run(&mut i, 1.0);
+        assert!(i.update(0.016).visible);
+        i.cfg.behavior = "auto".into();
+        run(&mut i, 2.0);
+        assert!(!i.update(0.016).visible);
+        // It opens from nothing and closes into nothing.
+        i.open(View::Page(Page::Home), Reason::Drag);
+        run(&mut i, 0.6);
+        assert!(i.is_open() && i.pill().h > 60.0);
+        i.close();
+        run(&mut i, 2.0);
+        assert!(!i.is_open() && !i.update(0.016).visible);
+    }
+
+    #[test]
+    fn hovering_goes_to_what_is_going_on_and_two_things_show_side_by_side() {
+        let mut i = island();
+        i.act(Act::FocusToggle);
+        run(&mut i, 2.0);
+        assert_eq!(i.second(), None, "one thing: no bubble");
+        assert_eq!(i.home_view(), View::Page(Page::Calendar), "the notch shows the timer: its page");
+        i.model.pc_media = Some(super::super::model::Media { app: "Spotify".into(), title: "Test".into(), playing: true, ..Default::default() });
+        run(&mut i, 10.0);
+        assert_eq!(i.live(), Some(Live::Focus));
+        assert_eq!(i.second(), Some(Live::Media), "music that plays is the second thing");
+        let (pill, bubble) = (i.pill(), i.bubble());
+        assert!(bubble.x > pill.right() && bubble.h > 20.0 && i.second_box().is_some(), "its own bubble beside the notch");
+        let mut cv = i.new_canvas(1.0);
+        i.render(&mut cv);
+        i.set_aim_second(true);
+        assert_eq!(i.home_view(), View::Page(Page::Player));
+        i.set_zone(true, false, 1.0);
+        assert_eq!(i.want, View::Page(Page::Player), "the bubble opens what it shows");
+        i.set_aim_second(false);
+        i.close();
+        run(&mut i, 2.0);
+        i.act(Act::FocusToggle);
+        run(&mut i, 1.0);
+        assert_eq!(i.second(), None, "the timer paused: only the music would be left, and alone it is not in the notch");
+        assert!(i.second_box().is_none());
+    }
+
+    #[test]
+    fn the_focus_timer_stays_in_the_notch_every_time_it_runs() {
+        let mut i = island();
+        for _ in 0..2 {
+            i.act(Act::FocusToggle);
+            run(&mut i, 10.0);
+            assert_eq!(i.live(), Some(Live::Focus));
+            assert!(i.pill().h > PEEK.1 + 10.0, "{}", i.pill().h);
+            i.act(Act::FocusToggle);
+            i.act(Act::FocusReset);
+            run(&mut i, 1.0);
+            assert_eq!(i.live(), None);
+        }
+    }
+
+    #[test]
+    fn peek_keeps_what_lives_in_it_for_the_pointer_but_not_a_call() {
+        let mut i = island();
+        i.cfg.form = "peek".into();
+        i.act(Act::FocusToggle);
+        assert_eq!(i.live(), None);
+        run(&mut i, 1.0);
+        assert!(i.pill().h < 4.0, "{}", i.pill().h);
+        i.hot = true;
+        assert_eq!(i.live(), Some(Live::Focus));
+        i.hot = false;
+        i.focus_end = Some((true, i.clock + 6.0));
+        assert_eq!(i.live(), Some(Live::FocusEnd(true)));
+        i.cfg.form = "notch".into();
+        i.focus_end = None;
+        assert_eq!(i.live(), Some(Live::Focus));
+    }
+
+    #[test]
+    fn a_dock_floats_and_its_pill_is_reached_by_the_pointer() {
+        let mut i = island();
+        assert!(i.dock_box().is_none());
+        i.cfg.form = "dock".into();
+        run(&mut i, 1.0);
+        assert_eq!(i.pill().y, DOCK_GAP);
+        assert!((i.pill().h - DOCK.1).abs() < 0.1);
+        assert!(i.dock_box().is_some_and(|r| r.contains(CANVAS_W / 2.0, DOCK_GAP + 3.0)));
+        i.open(View::Page(Page::Controls), Reason::Drag);
+        run(&mut i, 1.0);
+        let mut cv = i.new_canvas(1.0);
+        i.render(&mut cv);
+        // Nothing is drawn in the gap, and every button is inside the body.
+        let row = |y: u32| (0..cv.width_px()).any(|x| cv.pm.pixel(x, y).is_some_and(|p| p.alpha() > 0));
+        assert!(!row(2) && row(40));
+        let body = i.pill();
+        assert!(i.hits.iter().all(|h| h.r.y >= body.y && h.r.bottom() <= body.bottom()), "{:?}", (body.y, body.h));
+    }
+
+    #[test]
+    fn this_computers_tiles_switch_at_once_and_what_it_lacks_opens_settings() {
+        let mut i = island();
+        i.set_pc_state(PcState { wifi: Some(true), bt: None, night: Some(false), brightness: Some(0.5) });
+        i.act(Act::PcTool("wifi"));
+        assert_eq!(i.ui.pc.as_ref().unwrap().wifi, Some(false));
+        i.act(Act::PcTool("bt"));
+        i.act(Act::PcTool("night"));
+        i.act(Act::PcTool("sync"));
+        assert_eq!(i.take_cmds(), vec![Cmd::PcSet("wifi", false), Cmd::PcSettings("bluetooth"), Cmd::PcSet("night", true), Cmd::Sync]);
+        i.set_bright(2.0, true);
+        assert_eq!(i.take_cmds(), vec![Cmd::PcBrightness(1.0)]);
+    }
+
+    #[test]
+    fn the_wheel_walks_this_computers_tabs_and_the_last_one_comes_back() {
+        let mut i = island();
+        i.act(Act::Go(Page::Controls));
+        i.open(View::Page(Page::Controls), Reason::Drag);
+        run(&mut i, 0.8);
+        let at = |i: &Island| match &i.want { View::Page(p) => p.clone(), _ => Page::Home };
+        i.set_pointer(Some((CANVAS_W / 2.0, 30.0)));
+        i.wheel(1.0);
+        assert_eq!(at(&i), Page::Controls, "there is none before the first");
+        run(&mut i, 0.5);
+        i.wheel(-1.0);
+        i.wheel(-1.0);
+        assert_eq!(at(&i), Page::Status, "one at a time, however many notches come at once");
+        assert!(i.wants_stats());
+        run(&mut i, 0.8);
+        i.set_pointer(Some((CANVAS_W / 2.0, 30.0)));
+        i.wheel(-1.0);
+        assert_eq!(at(&i), Page::Calendar);
+        i.act(Act::Go(Page::Home));
+        run(&mut i, 0.8);
+        i.act(Act::Go(Page::Controls));
+        assert_eq!(at(&i), Page::Calendar, "the last one used");
+        i.act(Act::Tab(Page::Controls));
+        run(&mut i, 0.8);
+        // With a phone, its own controls have no tabs: they are a tap away.
+        with_phone(&mut i);
+        i.ui.controls_pc = false;
+        assert!(i.tab().is_none());
+        i.act(Act::ControlsSource);
+        assert_eq!(i.tab(), Some(Page::Controls));
+    }
+
+    fn win(id: u32, age_s: i64) -> WinNotif {
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        WinNotif { id, app: "Correo".into(), aumid: "Mail!App".into(), title: format!("Mensaje {id}"), text: "Tu pedido está en camino".into(), time_ms: unix - age_s * 1000 }
+    }
+
+    #[test]
+    fn windows_notifications_join_the_list_by_age_and_a_dismissed_one_stays_away() {
+        let mut i = island();
+        with_phone(&mut i);
+        i.set_win_notifs(Some(vec![win(1, 30), win(2, 60)]));
+        i.model.feed(&Event::Message { peer_id: "p".into(), kind: "pb.x.notif.posted".into(), body: json!({"key": "k", "app":"A","title":"B","text":"C"}) });
+        i.set_win_notifs(Some(vec![win(1, 30), win(3, 40), win(2, 60)]));
+        let keys = |i: &Island| i.model.notifs.iter().map(|n| n.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&i), ["k", "win:1", "win:3", "win:2"]);
+        i.drop_notif("win:1");
+        assert_eq!(i.take_cmds().into_iter().filter(|c| matches!(c, Cmd::WinDismiss(_))).collect::<Vec<_>>(), vec![Cmd::WinDismiss(1)]);
+        i.set_win_notifs(Some(vec![win(1, 30), win(3, 40), win(2, 60)]));
+        assert_eq!(keys(&i), ["k", "win:3", "win:2"], "read before Windows dropped it");
+        i.act(Act::NotifClear);
+        assert!(i.model.notifs.is_empty() && i.take_cmds().contains(&Cmd::WinClear));
+        i.set_win_notifs(None);
+        i.open(View::Page(Page::Notifs), Reason::Drag);
+        assert!(!i.wants_win_notifs(), "refused: not asked again and again");
+        // The phone's own limit does not count Windows'.
+        i.set_win_notifs(Some((10..20).map(|n| win(n, n as i64)).collect()));
+        for n in 0..14 {
+            i.model.feed(&Event::Message { peer_id: "p".into(), kind: "pb.x.notif.posted".into(), body: json!({"key": format!("{n}"), "app":"A","title":"B","text":"C"}) });
+        }
+        assert_eq!((i.model.notifs.iter().filter(|n| n.is_win()).count(), i.model.notifs.len()), (10, 22));
+        // The wheel walks the list and stops at its end.
+        run(&mut i, 0.6);
+        i.set_pointer(Some((CANVAS_W / 2.0, 80.0)));
+        i.wheel(-100.0);
+        assert_eq!(i.ui.notif_top, 22 - NOTIF_ROWS);
+        i.wheel(1.0);
+        assert_eq!(i.ui.notif_top, 21 - NOTIF_ROWS);
+    }
+
+    /// The computer's pages: `ISLAND_PNG_DIR=/tmp/x cargo test gallery_pc`.
+    #[test]
+    fn gallery_pc() {
+        let Ok(dir) = std::env::var("ISLAND_PNG_DIR") else { return };
+        for form in ["notch", "dock", "peek"] {
+            for name in ["home", "phone", "controls", "status", "calendar", "notifs", "rest", "live"] {
+                let mut i = island();
+                i.cfg.form = form.into();
+                i.set_pc_state(PcState { wifi: Some(true), bt: Some(true), night: Some(false), brightness: Some(0.7) });
+                i.set_pc_volume(Some(0.45));
+                i.set_win_notifs(Some((1..7).map(|n| win(n, n as i64 * 60)).collect()));
+                i.set_stats(Stats { cpu: Some(0.23), ram: Some((11_200_000_000, 17_000_000_000)), disk: Some((470_000_000_000, 512_000_000_000)), battery: Some((82, false)) });
+                if matches!(name, "calendar" | "live") {
+                    i.act(Act::FocusToggle);
+                }
+                let page = match name {
+                    "home" => Some(Page::Home),
+                    "phone" => {
+                        with_phone(&mut i);
+                        Some(Page::Home)
+                    }
+                    "controls" => Some(Page::Controls),
+                    "calendar" => Some(Page::Calendar),
+                    "status" => Some(Page::Status),
+                    "notifs" => Some(Page::Notifs),
+                    _ => None,
+                };
+                if let Some(p) = page {
+                    i.open(View::Page(p), Reason::Key);
+                }
+                run(&mut i, 1.2);
+                let mut cv = i.new_canvas(1.5);
+                i.render(&mut cv);
+                let mut out = Canvas::new(CANVAS_W, CANVAS_H, 1.5);
+                out.pm.fill(tiny_skia::Color::from_rgba8(70, 78, 92, 255));
+                out.blit(&cv.pm, 1.0, 1.0, 0.0, 0.0, None);
+                let file = std::fs::File::create(format!("{dir}/pc-{form}-{name}.png")).unwrap();
+                let mut enc = png::Encoder::new(file, out.width_px(), out.height_px());
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.write_header().unwrap().write_image_data(out.pm.data()).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -5413,10 +6469,17 @@ mod tests {
             i.model.feed(&Event::Message { peer_id: "p".into(), kind: "pb.x.notif.posted".into(), body: json!({"key": format!("{n}"), "app":"A","title":"B","text":"C"}) });
             i.model.feed(&Event::Message { peer_id: "p".into(), kind: "pb.x.clip".into(), body: json!({"text": format!("c{n}")}) });
         }
-        for v in [View::Page(Page::Home), View::Page(Page::Player), View::Page(Page::Files), View::Page(Page::Notifs), View::Page(Page::Clipboard), View::Page(Page::Controls), View::Call, View::Offer, View::Note, View::Drop] {
+        for v in [View::Page(Page::Home), View::Page(Page::Player), View::Page(Page::Files), View::Page(Page::Notifs), View::Page(Page::Clipboard), View::Page(Page::Controls), View::Page(Page::Status), View::Page(Page::Calendar), View::Call, View::Offer, View::Note, View::Drop] {
             let (w, h) = i.size_of(&v);
             assert!(w * 1.08 <= CANVAS_W && h * 1.08 + 10.0 + 20.0 <= CANVAS_H, "{v:?} {w}x{h}");
         }
+        // This computer's controls, all of them and with both sliders, floating.
+        i.ui.controls_pc = true;
+        i.set_pc_state(PcState { brightness: Some(0.5), ..Default::default() });
+        i.cfg.form = "dock".into();
+        i.cfg.pc_controls = PC_CONTROLS.join(",");
+        let (w, h) = i.size_of(&View::Page(Page::Controls));
+        assert!(w * 1.08 <= CANVAS_W && h * 1.08 + 10.0 + 20.0 + DOCK_GAP <= CANVAS_H, "{w}x{h}");
     }
 
     /// Draws every screen to PNG files for a visual check: `ISLAND_PNG_DIR=/tmp/x cargo test gallery`.

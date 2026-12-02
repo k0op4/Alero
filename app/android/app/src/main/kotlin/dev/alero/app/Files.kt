@@ -509,6 +509,9 @@ object Files {
     }
 
     /** A transfer ended: close the descriptor opened for it. */
+    /** A file a computer took by itself (explorer), not one sent from here. */
+    fun serves(transferId: String) = sending.containsKey(transferId)
+
     fun finished(transferId: String) {
         sending.remove(transferId)?.close()
     }

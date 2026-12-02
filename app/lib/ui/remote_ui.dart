@@ -3,9 +3,9 @@ import 'qollqe_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart' hide Icon, Text;
-import 'package:flutter/services.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
+import '../haptic.dart';
 import '../hub.dart';
 import '../pc_remote.dart';
 import '../remote.dart';
@@ -147,7 +147,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver {
         _drag = true;
         _lastTap = null;
         _r.button(widget.peer, 'left', true);
-        HapticFeedback.selectionClick();
+        Haptic.tick();
       }
     } else {
       _two = true;
@@ -219,7 +219,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver {
     } else if (!_cancelled && _two && !_pinch && !_tapExpired && _travel < 24) {
       // Two-finger tap: right click, like a laptop touchpad.
       _r.click(widget.peer, button: 'right');
-      HapticFeedback.selectionClick();
+      Haptic.tick();
     } else if (!_cancelled && !_two && !_moved && !_tapExpired) {
       if (!_r.buttonHeld(widget.peer, 'left') &&
           !_r.buttonHeld(widget.peer, 'right')) {
@@ -227,7 +227,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver {
         _lastTapPosition = e.position;
         _r.click(widget.peer);
       }
-      HapticFeedback.selectionClick();
+      Haptic.tick();
     }
     _drag = false;
     setState(() {
@@ -455,7 +455,7 @@ class _MouseActionBarState extends State<MouseActionBar>
       widget.hub.remote.button(widget.peer, button, true);
       setState(() {});
     }
-    HapticFeedback.selectionClick();
+    Haptic.tick();
   }
 
   void _up(String button) {
@@ -634,7 +634,7 @@ class _HoldButtonState extends State<HoldButton> {
             onTapDown: (_) {
               setState(() => _down = true);
               widget.onStep();
-              HapticFeedback.selectionClick();
+              Haptic.tick();
               if (widget.repeat) {
                 _t = Timer(const Duration(milliseconds: 400), () {
                   _t = Timer.periodic(
@@ -945,7 +945,7 @@ class _KeyboardSheetState extends State<_KeyboardSheet> {
       padding: const EdgeInsets.symmetric(horizontal: Gap.m),
     ),
     onPressed: () {
-      HapticFeedback.selectionClick();
+      Haptic.tick();
       _r.key(widget.peer, key, mods: mods);
     },
     child: icon != null

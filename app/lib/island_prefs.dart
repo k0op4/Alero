@@ -32,6 +32,10 @@ class IslandPrefs extends ChangeNotifier {
     // Renamed from 'monitor' (-1, the pointer's): every install moves to the primary screen once.
     'screen': 0,
     'hide_fullscreen': true,
+    'form': 'notch',
+    'behavior': 'always',
+    'win_notifs': true,
+    'win_a': false,
     'zone_width': 220,
     'open_delay_ms': 120,
     'close_delay_ms': 450,
@@ -47,6 +51,8 @@ class IslandPrefs extends ChangeNotifier {
     'sound': false,
     // Phone controls of the island, in order (the daemon's `controls`).
     'controls': 'dnd,torch,find,ringer,wifi,bt,rotate,lock',
+    // This computer's control tab (the daemon's `pc_controls`).
+    'pc_tiles': 'wifi,bt,night,mic',
   };
 
   final _values = <String, Object>{...defaults};

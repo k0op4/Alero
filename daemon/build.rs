@@ -23,10 +23,22 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let src = out.join("daemon.rc");
     let res = out.join("daemon.res");
+    // Which package the exe belongs to when one is registered (packaging/windows-identity). Without it, this says nothing.
+    fs::write(
+        out.join("daemon.manifest"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="1.0.0.0" name="Alero.Desktop.Daemon"/>
+  <msix xmlns="urn:schemas-microsoft-com:msix.v1" publisher="CN=Alero" packageName="Alero.Desktop" applicationId="Daemon"/>
+</assembly>
+"#,
+    )
+    .unwrap();
     fs::write(
         &src,
         format!(
-            r#"1 VERSIONINFO
+            r#"1 24 "daemon.manifest"
+1 VERSIONINFO
 FILEVERSION {a},{b},{c},{d}
 PRODUCTVERSION {a},{b},{c},{d}
 FILEOS 0x40004
@@ -55,7 +67,7 @@ END
         ),
     )
     .unwrap();
-    let ok = Command::new(&rc).arg("/nologo").arg("/fo").arg(&res).arg(&src).status().is_ok_and(|s| s.success());
+    let ok = Command::new(&rc).arg("/nologo").arg("/i").arg(&out).arg("/fo").arg(&res).arg(&src).status().is_ok_and(|s| s.success());
     if ok {
         // link.exe takes a compiled .res as a plain input.
         println!("cargo:rustc-link-arg-bins={}", res.display());

@@ -154,7 +154,13 @@ void main() {
 
   test('the clipboard history survives a disconnection and a restart', () async {
     final dir = Directory.systemTemp.createTempSync('alero-clips');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    // The hub's last save can still be writing when the test ends (and Windows AV may hold the file):
+    // a leftover temp folder is harmless, a failed cleanup must not fail the test.
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } on FileSystemException catch (_) {}
+    });
     final hub = connected();
     hub.clips.addAll(await hub.loadClips(dir.path));
     void clip(String text) => hub.onEvent(

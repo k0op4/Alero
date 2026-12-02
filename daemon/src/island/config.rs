@@ -42,6 +42,18 @@ pub struct IslandConfig {
     #[serde(rename = "screen")]
     pub monitor: i32,
     pub hide_fullscreen: bool,
+    /// "notch" (hangs from the edge), "peek" (a thin line: what lives in it shows only under the pointer) or "dock"
+    /// (a pill floating just below the edge).
+    pub form: String,
+    /// "always", "smart" (steps aside while a window is under it) or "auto" (only when something happens or the
+    /// pointer calls it).
+    pub behavior: String,
+    /// Windows' own notifications in the island, and Win+A (quick settings) opening it (Windows).
+    pub win_notifs: bool,
+    pub win_a: bool,
+    /// This computer's controls shown, in order, comma separated (`PC_CONTROLS` in ui.rs).
+    #[serde(rename = "pc_tiles")]
+    pub pc_controls: String,
     /// Width of the trigger zone on the top edge, in px (100..400).
     pub zone_width: u32,
     pub open_delay_ms: u32,
@@ -74,6 +86,11 @@ impl Default for IslandConfig {
             enabled: true,
             monitor: 0,
             hide_fullscreen: true,
+            form: "notch".into(),
+            behavior: "always".into(),
+            win_notifs: true,
+            win_a: false,
+            pc_controls: super::ui::PC_DEFAULT.into(),
             zone_width: 220,
             open_delay_ms: 120,
             close_delay_ms: 450,
@@ -104,6 +121,12 @@ impl IslandConfig {
         self.event_secs = self.event_secs.clamp(3, 15);
         if !matches!(self.animation.as_str(), "normal" | "soft" | "off") {
             self.animation = "normal".into();
+        }
+        if !matches!(self.form.as_str(), "notch" | "peek" | "dock") {
+            self.form = "notch".into();
+        }
+        if !matches!(self.behavior.as_str(), "always" | "smart" | "auto") {
+            self.behavior = "always".into();
         }
         if parse_hex(&self.color).is_none() {
             self.color = "#000000".into();
@@ -203,10 +226,11 @@ mod tests {
 
     #[test]
     fn out_of_range_values_are_pulled_back() {
-        let c: IslandConfig = serde_json::from_str(r##"{"scale":900,"zone_width":1,"animation":"wild","color":"nope","event_secs":0}"##).unwrap();
+        let c: IslandConfig = serde_json::from_str(r##"{"scale":900,"zone_width":1,"form":"blob","behavior":"?","animation":"wild","color":"nope","event_secs":0}"##).unwrap();
         let c = c.clamped();
         assert_eq!((c.scale, c.zone_width, c.event_secs), (150, 100, 3));
         assert_eq!(c.animation, "normal");
+        assert_eq!((c.form.as_str(), c.behavior.as_str()), ("notch", "always"));
         assert_eq!(c.color, "#000000");
     }
 

@@ -61,10 +61,53 @@ class Native {
       await _ch.invokeMethod<Uint8List>('vaultOpen', bytes) ??
       (throw StateError(tx('No se pudo abrir el archivo cifrado.')));
 
-  /// Reads a system-picker file, never an arbitrary external Android path.
-  static Future<Uint8List> readVaultPicked(int descriptor) async =>
-      await _ch.invokeMethod<Uint8List>('readVaultPicked', descriptor) ??
+  /// Android: files of any size in the vault (VaultFiles.kt). [id] is the entry's, [key] the file's own.
+  static Future<void> vaultPrepare() => _ch.invokeMethod('vaultPrepare');
+
+  /// Encrypts a system-picker file, never an arbitrary external Android path.
+  static Future<Map<String, Object?>> vaultImport(int fd, String id) async =>
+      await _ch.invokeMapMethod<String, Object?>('vaultImport', {
+        'fd': fd,
+        'id': id,
+      }) ??
       (throw StateError(tx('No se pudo leer el archivo seleccionado.')));
+  static Future<bool> vaultVerify(
+    String id,
+    Uint8List key,
+    int size,
+    Uint8List sha,
+  ) async =>
+      await _ch.invokeMethod<bool>('vaultVerify', {
+        'id': id,
+        'key': key,
+        'size': size,
+        'sha': sha,
+      }) ??
+      false;
+
+  /// Erases the originals the entries [ids] were made from. The ids of those still on the phone.
+  static Future<List<String>> vaultErase(List<String> ids) async =>
+      await _ch.invokeListMethod<String>('vaultErase', ids) ?? ids;
+  static Future<Uint8List> vaultRead(String id, Uint8List key) async =>
+      (await _ch.invokeMethod<Uint8List>('vaultRead', {'id': id, 'key': key}))!;
+  static Future<void> vaultExport(
+    String id,
+    Uint8List key,
+    String name,
+    String mime,
+  ) => _ch.invokeMethod('vaultExport', {
+    'id': id,
+    'key': key,
+    'name': name,
+    'mime': mime,
+  });
+
+  /// `done`, `left` (it was left for another app) or `failed`.
+  static Future<String> vaultPlay(String id, Uint8List key) async =>
+      await _ch.invokeMethod<String>('vaultPlay', {'id': id, 'key': key}) ??
+      'done';
+  static Future<void> vaultDrop(String id) =>
+      _ch.invokeMethod('vaultDrop', id);
   static final lock = ValueNotifier(false);
   static Future<void> loadLock() async {
     lock.value =
@@ -387,6 +430,14 @@ class Native {
       _android && (await _ch.invokeMethod<bool>('background') ?? false);
   static Future<void> setBackground(bool on) async =>
       _android ? _ch.invokeMethod('setBackground', on) : null;
+
+  /// Android: the service plays the sound and the vibration of a transfer, also with the app closed.
+  static Future<void> setCues({
+    required bool sounds,
+    required bool haptics,
+  }) async => _android
+      ? _ch.invokeMethod('setCues', {'sounds': sounds, 'haptics': haptics})
+      : null;
 
   /// Something needs the user: a notification on Android, the window comes up on desktop.
   static void alert(String title, String text) {

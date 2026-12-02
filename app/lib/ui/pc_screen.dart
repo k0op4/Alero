@@ -46,7 +46,7 @@ class _PcScreenPageState extends State<PcScreenPage>
   double _gain = 2.2;
   Timer? _wait;
 
-  /// 1 = the whole screen. Closer, the view follows the computer's pointer.
+  /// 1 = the whole screen. Closer, the view follows the computer's pointer, and the fingers move it on the picture.
   double _zoom = 1;
   static const _maxZoom = 4.0;
 
@@ -54,14 +54,19 @@ class _PcScreenPageState extends State<PcScreenPage>
   /// view, so the picture does not shake with every small movement.
   Offset _cam = const Offset(.5, .5);
 
+  /// The pointer position the view last followed: a view moved by the fingers stays put until the pointer moves.
+  Offset? _seen;
+
   void _zoomBy(double f) =>
       setState(() => _zoom = (_zoom * f).clamp(1.0, _maxZoom));
 
   /// Follows [at] (the pointer) with a margin of a quarter of the view, and keeps the view inside the screen.
   Offset _follow(Offset? at) {
     final half = .5 / _zoom, slack = .25 / _zoom;
+    final moved = at != _seen;
+    _seen = at;
     double axis(double cam, double? p) {
-      if (p != null) {
+      if (p != null && moved) {
         if (p < cam - slack) cam = p + slack;
         if (p > cam + slack) cam = p - slack;
       }
@@ -120,7 +125,7 @@ class _PcScreenPageState extends State<PcScreenPage>
   }
 
   /// The computer's picture in a frame of exactly its own shape (no bands around it), as big as the room allows.
-  Widget _viewer(bool canInput) => Center(
+  Widget _viewer() => Center(
     child: AspectRatio(
       aspectRatio: _feed.w > 0 && _feed.h > 0 ? _feed.w / _feed.h : 16 / 9,
       child: ClipRRect(
@@ -185,24 +190,23 @@ class _PcScreenPageState extends State<PcScreenPage>
                   );
                 },
               );
-              return canInput
-                  ? Touchpad(
-                      widget.hub,
-                      widget.peer,
-                      height: box.maxHeight,
-                      gain: _gain,
-                      onZoom: _zoomBy,
-                      child: view,
-                    )
-                  : GestureDetector(
-                      // Watching only: pinch still zooms.
-                      onScaleUpdate: (d) {
-                        if (d.pointerCount == 2) _zoomBy(d.scale / _lastScale);
-                        _lastScale = d.scale;
-                      },
-                      onScaleStart: (_) => _lastScale = 1,
-                      child: view,
+              // The picture never moves the computer's pointer (the touchpad below does): pinch zooms, fingers pan.
+              return GestureDetector(
+                onScaleStart: (_) => _lastScale = 1,
+                onScaleUpdate: (d) {
+                  if (d.pointerCount == 2) _zoomBy(d.scale / _lastScale);
+                  _lastScale = d.scale;
+                  if (_zoom > 1) {
+                    setState(
+                      () => _cam -= Offset(
+                        d.focalPointDelta.dx / (box.maxWidth * _zoom),
+                        d.focalPointDelta.dy / (box.maxHeight * _zoom),
+                      ),
                     );
+                  }
+                },
+                child: view,
+              );
             },
           ),
         ),
@@ -403,13 +407,13 @@ class _PcScreenPageState extends State<PcScreenPage>
                   padding: const EdgeInsets.all(Gap.m),
                   child: LayoutBuilder(
                     builder: (context, box) {
-                      if (!canInput) return _viewer(false);
+                      if (!canInput) return _viewer();
                       // In landscape the image and controls share the width; portrait keeps the controls within thumb reach.
                       if (box.maxWidth >= 600 && box.maxWidth > box.maxHeight) {
                         return Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Expanded(child: _viewer(true)),
+                            Expanded(child: _viewer()),
                             const SizedBox(width: Gap.m),
                             SizedBox(
                               width: 248,
@@ -435,7 +439,7 @@ class _PcScreenPageState extends State<PcScreenPage>
                               0.0,
                               box.maxHeight * .6,
                             ),
-                            child: _viewer(true),
+                            child: _viewer(),
                           ),
                           const SizedBox(height: Gap.m),
                           Expanded(child: _pad()),

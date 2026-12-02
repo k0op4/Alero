@@ -42,7 +42,7 @@ class Convo {
           for (final t in threads)
             Convo.sms(t, unread: !t.read && !hub.smsSeen(peerId, t)),
           for (final c in hub.chats(peerId).all)
-            if (!_sameAsSms(c, threads)) Convo.app(c),
+            if (!sameAsSms(c, threads)) Convo.app(c),
         ]
         .where(
           (c) =>
@@ -58,7 +58,7 @@ class Convo {
 
   /// The SMS app's notification of a chat the SMS store already lists. An RCS chat is not in the store, so it
   /// stays: by name, and only if the store's copy is at least as recent.
-  static bool _sameAsSms(Chat c, List<SmsThread> threads) {
+  static bool sameAsSms(Chat c, List<SmsThread> threads) {
     if (!c.notif.sms) return false;
     final name = c.notif.conversation.isNotEmpty
         ? c.notif.conversation
