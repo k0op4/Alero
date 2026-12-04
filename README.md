@@ -1,44 +1,35 @@
-# Alero — Android, Windows y Linux, conectados
-
 <div align="center">
 
-  <img src="branding/alero_icon.svg" alt="Logo oficial de Alero" width="180" />
+<img src="branding/alero_icon.svg" width="96" alt="Alero">
 
-  <h2>Una conexión. Sin fricción.</h2>
+# Alero
 
-  <p>Alero conecta tu teléfono Android y tu PC con Windows o Linux directamente por tu red local o por cable USB, con <strong>Flutter</strong>, <strong>Rust</strong> y <strong>Kotlin</strong>.</p>
+### Tu teléfono y tu PC, conectados.
 
-  <p>Transfiere archivos, explora tu teléfono, comparte el portapapeles, replica notificaciones y controla un equipo desde el otro, sin cuenta ni nube.</p>
+Tu teléfono Android y tu PC con Windows o Linux, conectados por tu red local o por cable USB.<br>
+Sin cuenta, sin nube y sin servidores.
 
-  <p>
-    <a href="https://github.com/Alero-Team/Alero/releases">
-      <img src="https://img.shields.io/badge/Descargar-GitHub%20Releases-238636?style=for-the-badge&logo=github&logoColor=white" alt="Descargar Alero desde GitHub Releases" />
-    </a>
-    <a href="README.md"><img src="https://img.shields.io/badge/Idioma-Espa%C3%B1ol-2563EB?style=for-the-badge" alt="Leer en español" /></a>
-    <a href="README.en.md"><img src="https://img.shields.io/badge/Language-English-6B7280?style=for-the-badge" alt="Read in English" /></a>
-  </p>
+<a href="https://github.com/k0op4/Alero/releases/latest"><img src="https://img.shields.io/badge/Descargar%20Alero-8B5CF6?style=for-the-badge&logo=github&logoColor=white" alt="Descargar Alero"></a>
+<a href="README.en.md">Read in English</a>
 
-  <p>
-    <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=black" alt="Android 8.0 o posterior" />
-    <img src="https://img.shields.io/badge/Windows-x64-0078D4?logo=windows&logoColor=white" alt="Windows x64" />
-    <img src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black" alt="Linux x64" />
-    <img src="https://img.shields.io/badge/Flutter-Rust-02569B?logo=flutter&logoColor=white" alt="Flutter y Rust" />
-    <img src="https://img.shields.io/badge/Estado-Estable-22C55E" alt="Versión estable" />
-    <img src="https://img.shields.io/badge/Licencia-GPL--3.0--or--later-blue" alt="Licencia GPL-3.0 o posterior" />
-  </p>
+<img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=black" alt="Android 8.0+">
+<img src="https://img.shields.io/badge/Windows-x64-0078D4?logo=windows&logoColor=white" alt="Windows x64">
+<img src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black" alt="Linux x64">
+<img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/real/pc-oscuro-inicio.png">
+  <img src="docs/screenshots/real/pc-claro-inicio.png" width="74%" alt="Alero en Windows, en tema claro u oscuro">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/real/android-oscuro-inicio.png">
+  <img src="docs/screenshots/real/android-claro-inicio.png" width="22%" alt="Alero en Android, en tema claro u oscuro">
+</picture>
+
+
+[Funciones](#funciones-principales) · [PC](#en-la-computadora) · [Android](#en-el-teléfono) · [Expressive](#material-3-expressive) · [Island](#alero-island) · [Descargas](#descargas)
 
 </div>
-
-## Descripción general
-
-**Alero** te permite usar tu teléfono y tu computadora como un solo equipo. Los dispositivos se emparejan una vez con un código o un QR y desde entonces hablan por TLS con autenticación mutua. Nada pasa por un servidor ni necesitas crear una cuenta.
-
-## Desarrolladores
-
-Un proyecto de **Alero Team**, desarrollado por:
-
-- **[@edwindidier17](https://github.com/edwindidier17)**
-- **[@k0op4](https://github.com/k0op4)**
 
 ## Funciones principales
 
@@ -51,47 +42,184 @@ Un proyecto de **Alero Team**, desarrollado por:
 | Controles rápidos: No molestar, linterna, volumen, buscar mi teléfono | El teléfono como segundo monitor de Windows |
 | Portapapeles compartido | Portapapeles compartido |
 
-## Capturas
+## En la computadora
 
-Datos de ejemplo, ninguno real. [English version](docs/screenshots/en/).
+Tema claro a la izquierda; tema oscuro a la derecha.
 
-**Windows**
+### Inicio
+
+El teléfono de un vistazo, con sus controles.
 
 <p>
-<img src="docs/screenshots/es/desktop_01_home.png" width="49%" alt="desktop_01_home">
-<img src="docs/screenshots/es/desktop_02_home_light.png" width="49%" alt="desktop_02_home_light">
-<img src="docs/screenshots/es/desktop_03_messages.png" width="49%" alt="desktop_03_messages">
-<img src="docs/screenshots/es/desktop_04_sms.png" width="49%" alt="desktop_04_sms">
-<img src="docs/screenshots/es/desktop_05_calls.png" width="49%" alt="desktop_05_calls">
-<img src="docs/screenshots/es/desktop_06_incoming_call.png" width="49%" alt="desktop_06_incoming_call">
-<img src="docs/screenshots/es/desktop_07_notifications.png" width="49%" alt="desktop_07_notifications">
-<img src="docs/screenshots/es/desktop_08_photos.png" width="49%" alt="desktop_08_photos">
-<img src="docs/screenshots/es/desktop_09_explorer.png" width="49%" alt="desktop_09_explorer">
-<img src="docs/screenshots/es/desktop_10_vault.png" width="49%" alt="desktop_10_vault">
+<img src="docs/screenshots/real/pc-claro-inicio.png" width="49%" alt="Inicio - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-inicio.png" width="49%" alt="Inicio - tema oscuro">
 </p>
 
-<details><summary>Dispositivos y Ajustes (página completa)</summary>
+<details>
+<summary><b>Mensajes, llamadas, notificaciones y archivos</b></summary>
 
-<img src="docs/screenshots/es/desktop_11_devices.png" width="49%" alt="desktop_11_devices">
-<img src="docs/screenshots/es/desktop_12_settings.png" width="49%" alt="desktop_12_settings">
+### Mensajes
+
+SMS y chats de tus apps, sin tocar el teléfono.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-mensajes.png" width="49%" alt="Mensajes - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-mensajes.png" width="49%" alt="Mensajes - tema oscuro">
+</p>
+
+### Llamadas
+
+Marca desde el teclado y revisa las recientes.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-llamadas.png" width="49%" alt="Llamadas - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-llamadas.png" width="49%" alt="Llamadas - tema oscuro">
+</p>
+
+### Notificaciones
+
+Las del teléfono, en el escritorio.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-notificaciones.png" width="49%" alt="Notificaciones - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-notificaciones.png" width="49%" alt="Notificaciones - tema oscuro">
+</p>
+
+### Explorador
+
+Navega, sube y organiza los archivos del teléfono.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-explorador.png" width="49%" alt="Explorador - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-explorador.png" width="49%" alt="Explorador - tema oscuro">
+</p>
 
 </details>
 
-**Android**
+<details><summary><b>Más pantallas: Fotos, Dispositivos, Vault, Apariencia y Ajustes</b></summary>
+<br>
+
+### Fotos
+
+Las últimas fotos y videos del teléfono.
 
 <p>
-<img src="docs/screenshots/es/phone_01_home.png" width="24%" alt="phone_01_home">
-<img src="docs/screenshots/es/phone_02_home_light.png" width="24%" alt="phone_02_home_light">
-<img src="docs/screenshots/es/phone_03_pc_files.png" width="24%" alt="phone_03_pc_files">
-<img src="docs/screenshots/es/phone_06_vault.png" width="24%" alt="phone_06_vault">
+<img src="docs/screenshots/real/pc-claro-fotos.png" width="49%" alt="Fotos - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-fotos.png" width="49%" alt="Fotos - tema oscuro">
 </p>
 
-<details><summary>Dispositivos y Ajustes (página completa)</summary>
+### Dispositivos
 
-<img src="docs/screenshots/es/phone_04_devices.png" width="24%" alt="phone_04_devices">
-<img src="docs/screenshots/es/phone_05_settings.png" width="24%" alt="phone_05_settings">
+Empareja con QR, por Wi-Fi o por cable USB.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-dispositivos.png" width="49%" alt="Dispositivos - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-dispositivos.png" width="49%" alt="Dispositivos - tema oscuro">
+</p>
+
+### Alero Vault
+
+Notas y archivos cifrados.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-vault.png" width="49%" alt="Alero Vault - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-vault.png" width="49%" alt="Alero Vault - tema oscuro">
+</p>
+
+### Apariencia
+
+Tema, color de fondo, color de acento y modo AMOLED.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-apariencia.png" width="49%" alt="Apariencia - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-apariencia.png" width="49%" alt="Apariencia - tema oscuro">
+</p>
+
+### Ajustes
+
+Nombre del equipo, recepción de archivos y sonidos.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-ajustes.png" width="49%" alt="Ajustes - tema claro">
+<img src="docs/screenshots/real/pc-oscuro-ajustes.png" width="49%" alt="Ajustes - tema oscuro">
+</p>
+
 
 </details>
+
+## En el teléfono
+
+### Tema claro
+
+<p align="center">
+<img src="docs/screenshots/real/android-claro-inicio.png" width="24%" alt="Inicio, tema claro">
+<img src="docs/screenshots/real/android-claro-archivos.png" width="24%" alt="Archivos, tema claro">
+<img src="docs/screenshots/real/android-claro-dispositivos.png" width="24%" alt="Dispositivos, tema claro">
+<img src="docs/screenshots/real/android-claro-ajustes.png" width="24%" alt="Ajustes, tema claro">
+</p>
+
+### Tema oscuro
+
+<p align="center">
+<img src="docs/screenshots/real/android-oscuro-inicio.png" width="24%" alt="Inicio, tema oscuro">
+<img src="docs/screenshots/real/android-oscuro-archivos.png" width="24%" alt="Archivos, tema oscuro">
+<img src="docs/screenshots/real/android-oscuro-dispositivos.png" width="24%" alt="Dispositivos, tema oscuro">
+<img src="docs/screenshots/real/android-oscuro-ajustes.png" width="24%" alt="Ajustes, tema oscuro">
+</p>
+
+### Apariencia
+
+Elige el tema claro u oscuro, el estilo Alero y el modo AMOLED.
+
+<p align="center">
+<img src="docs/screenshots/real/android-claro-apariencia.png" width="24%" alt="Apariencia, tema claro">
+<img src="docs/screenshots/real/android-oscuro-apariencia.png" width="24%" alt="Apariencia, tema oscuro">
+</p>
+
+## Material 3 Expressive
+
+En Android puedes usar la identidad de Alero o la paleta tonal de Material 3 Expressive, tomada del fondo de pantalla o del color que elijas.
+
+<p align="center">
+<img src="docs/screenshots/real/expressive-claro-inicio.png" width="24%" alt="Inicio, Material 3 Expressive, tema claro">
+<img src="docs/screenshots/real/expressive-oscuro-inicio.png" width="24%" alt="Inicio, Material 3 Expressive, tema oscuro">
+<img src="docs/screenshots/real/expressive-violeta-inicio.png" width="24%" alt="Inicio, Material 3 Expressive, acento violeta">
+<img src="docs/screenshots/real/expressive-coral-inicio.png" width="24%" alt="Inicio, Material 3 Expressive, acento coral">
+</p>
+
+<details><summary><b>Dispositivos y Apariencia en Expressive</b></summary>
+<br>
+
+<p align="center">
+<img src="docs/screenshots/real/expressive-claro-dispositivos.png" width="24%" alt="Dispositivos, Material 3 Expressive, tema claro">
+<img src="docs/screenshots/real/expressive-oscuro-dispositivos.png" width="24%" alt="Dispositivos, Material 3 Expressive, tema oscuro">
+<img src="docs/screenshots/real/expressive-claro-apariencia.png" width="24%" alt="Apariencia, Material 3 Expressive, tema claro">
+<img src="docs/screenshots/real/expressive-oscuro-apariencia.png" width="24%" alt="Apariencia, Material 3 Expressive, tema oscuro">
+</p>
+
+</details>
+
+## Alero Island
+
+Una isla en la parte superior de la pantalla de la computadora: música con letras, notificaciones, llamadas, transferencias, controles y estado del equipo.
+
+<img src="docs/screenshots/real/isla-oscuro.png" width="100%" alt="Alero Island - tema oscuro">
+
+<details>
+<summary><b>Ver Alero Island en tema claro</b></summary>
+
+<img src="docs/screenshots/real/isla-claro.png" width="100%" alt="Alero Island - tema claro">
+
+</details>
+
+<details>
+<summary><b>Letras sincronizadas, estado del equipo, agenda y Pomodoro</b></summary>
+
+<img src="docs/screenshots/real/isla-extra.png" width="100%" alt="Alero Island">
+
+</details>
+
+> Las pantallas son capturas reales de Alero en un PC con Windows 11 y un Pixel 9a; nombres, mensajes, números, fotos, direcciones y el código QR se reemplazaron por datos inventados. Las vistas de Alero Island las dibuja el propio motor de la isla con datos de ejemplo.
 
 ## Cómo funciona
 
@@ -117,7 +245,7 @@ El ajuste opcional **Seguridad** de Android desbloquea la app con la huella del 
 
 ## Descargas
 
-Los paquetes de Android, Windows y Linux se publican en **[GitHub Releases](https://github.com/Alero-Team/Alero/releases)** junto con las novedades de cada versión. Consulta también el [historial de cambios](CHANGELOG.md).
+Los paquetes de Android, Windows y Linux se publican en **[GitHub Releases](https://github.com/k0op4/Alero/releases)** junto con las novedades de cada versión. Consulta también el [historial de cambios](CHANGELOG.md).
 
 Descarga siempre el APK y el instalador de la misma versión.
 
@@ -127,16 +255,17 @@ Las compilaciones de Android conservan una sola identidad de firma para que cada
 
 En Linux (x64), los paquetes incluyen scrcpy y adb. En Wayland, la pantalla del PC en el teléfono se actualiza despacio.
 
-## Información de la aplicación
+¿Quieres compilar Alero? Consulta la [guía de compilación](docs/BUILD.md).
 
-| | |
-| --- | --- |
-| **Nombre** | Alero |
-| **Plataformas** | Android 8.0 o posterior, Windows (x64) y Linux (x64) |
-| **Paquete** | `dev.alero.app` |
-| **Tecnologías** | Flutter, Rust y Kotlin |
-| **Conexión** | Red local o USB, TLS con autenticación mutua, sin servidores |
-| **Licencia** | GNU GPL-3.0-or-later. Consulta [LICENSE](LICENSE); los componentes de terceros conservan sus licencias |
+Licencia [GNU GPL-3.0-or-later](LICENSE).
+
+## Desarrolladores
+
+Un proyecto de **Alero Team**, desarrollado por:
+
+- **[@edwindidier17](https://github.com/edwindidier17)**
+- **[@k0op4](https://github.com/k0op4)**
+
 
 ---
 

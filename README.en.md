@@ -1,54 +1,38 @@
+<div align="center">
+
+<img src="branding/alero_icon.svg" width="96" alt="Alero">
+
 # Alero
+
+### Your phone and PC, connected.
+
+Your Android phone and your Windows or Linux PC, connected over your local network or a USB cable.<br>
+No account, no cloud, no servers.
+
+<a href="https://github.com/k0op4/Alero/releases/latest"><img src="https://img.shields.io/badge/Download%20Alero-8B5CF6?style=for-the-badge&logo=github&logoColor=white" alt="Download Alero"></a>
+<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-4B5563?style=for-the-badge" alt="Changelog"></a>
+
+<img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=black" alt="Android 8.0+">
+<img src="https://img.shields.io/badge/Windows-x64-0078D4?logo=windows&logoColor=white" alt="Windows x64">
+<img src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black" alt="Linux x64">
+<img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/real/pc-oscuro-inicio.png">
+  <img src="docs/screenshots/real/pc-claro-inicio.png" width="74%" alt="Alero on Windows, in light or dark theme">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/real/android-oscuro-inicio.png">
+  <img src="docs/screenshots/real/android-claro-inicio.png" width="22%" alt="Alero on Android, in light or dark theme">
+</picture>
+
+
+[Features](#features) · [Desktop](#on-the-computer) · [Android](#on-the-phone) · [Expressive](#material-3-expressive) · [Island](#alero-island) · [Download](https://github.com/k0op4/Alero/releases/latest)
+
+</div>
 
 [![Checks](https://github.com/k0op4/Alero/actions/workflows/ci.yml/badge.svg)](https://github.com/k0op4/Alero/actions/workflows/ci.yml)
 [![Packages](https://github.com/k0op4/Alero/actions/workflows/packages.yml/badge.svg)](https://github.com/k0op4/Alero/actions/workflows/packages.yml)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
-
-Connect Android and Windows directly over your local network or a USB cable. Transfer files, browse your phone, share the clipboard, mirror notifications and control either device from the other, without a cloud account.
-
-**Alero 3.1.0 (3.1.0).** [Download Android, Windows and Linux](https://github.com/k0op4/Alero/releases) · [Changelog](CHANGELOG.md)
-
-## Screenshots
-
-Made-up data, regenerated with `flutter test --update-goldens test/shots/shots.dart`. [Versión en español](docs/screenshots/es/).
-
-**Windows**
-
-<p>
-<img src="docs/screenshots/en/desktop_01_home.png" width="49%" alt="desktop_01_home">
-<img src="docs/screenshots/en/desktop_02_home_light.png" width="49%" alt="desktop_02_home_light">
-<img src="docs/screenshots/en/desktop_03_messages.png" width="49%" alt="desktop_03_messages">
-<img src="docs/screenshots/en/desktop_04_sms.png" width="49%" alt="desktop_04_sms">
-<img src="docs/screenshots/en/desktop_05_calls.png" width="49%" alt="desktop_05_calls">
-<img src="docs/screenshots/en/desktop_06_incoming_call.png" width="49%" alt="desktop_06_incoming_call">
-<img src="docs/screenshots/en/desktop_07_notifications.png" width="49%" alt="desktop_07_notifications">
-<img src="docs/screenshots/en/desktop_08_photos.png" width="49%" alt="desktop_08_photos">
-<img src="docs/screenshots/en/desktop_09_explorer.png" width="49%" alt="desktop_09_explorer">
-<img src="docs/screenshots/en/desktop_10_vault.png" width="49%" alt="desktop_10_vault">
-</p>
-
-<details><summary>Devices and Settings (full page)</summary>
-
-<img src="docs/screenshots/en/desktop_11_devices.png" width="49%" alt="desktop_11_devices">
-<img src="docs/screenshots/en/desktop_12_settings.png" width="49%" alt="desktop_12_settings">
-
-</details>
-
-**Android**
-
-<p>
-<img src="docs/screenshots/en/phone_01_home.png" width="24%" alt="phone_01_home">
-<img src="docs/screenshots/en/phone_02_home_light.png" width="24%" alt="phone_02_home_light">
-<img src="docs/screenshots/en/phone_03_pc_files.png" width="24%" alt="phone_03_pc_files">
-<img src="docs/screenshots/en/phone_06_vault.png" width="24%" alt="phone_06_vault">
-</p>
-
-<details><summary>Devices and Settings (full page)</summary>
-
-<img src="docs/screenshots/en/phone_04_devices.png" width="24%" alt="phone_04_devices">
-<img src="docs/screenshots/en/phone_05_settings.png" width="24%" alt="phone_05_settings">
-
-</details>
 
 ## Features
 
@@ -62,6 +46,185 @@ Made-up data, regenerated with `flutter test --update-goldens test/shots/shots.d
 | Shared clipboard | Shared clipboard |
 
 Devices pair once with a code or a QR and then talk over mutually authenticated TLS. Nothing passes through a server.
+
+## On the computer
+
+Light theme on the left; dark theme on the right.
+
+### Home
+
+The phone at a glance, with its controls.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-inicio.png" width="49%" alt="Home - light">
+<img src="docs/screenshots/real/pc-oscuro-inicio.png" width="49%" alt="Home - dark">
+</p>
+
+<details>
+<summary><b>Messages, calls, notifications and files</b></summary>
+
+### Messages
+
+SMS and app chats without picking up the phone.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-mensajes.png" width="49%" alt="Messages - light">
+<img src="docs/screenshots/real/pc-oscuro-mensajes.png" width="49%" alt="Messages - dark">
+</p>
+
+### Calls
+
+Dial from the keypad and see recent calls.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-llamadas.png" width="49%" alt="Calls - light">
+<img src="docs/screenshots/real/pc-oscuro-llamadas.png" width="49%" alt="Calls - dark">
+</p>
+
+### Notifications
+
+The phone’s notifications on your desktop.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-notificaciones.png" width="49%" alt="Notifications - light">
+<img src="docs/screenshots/real/pc-oscuro-notificaciones.png" width="49%" alt="Notifications - dark">
+</p>
+
+### File explorer
+
+Browse, upload and organise the phone’s files.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-explorador.png" width="49%" alt="File explorer - light">
+<img src="docs/screenshots/real/pc-oscuro-explorador.png" width="49%" alt="File explorer - dark">
+</p>
+
+</details>
+
+<details><summary><b>More screens: Photos, Devices, Vault, Appearance and Settings</b></summary>
+<br>
+
+### Photos
+
+The phone’s latest photos and videos.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-fotos.png" width="49%" alt="Photos - light">
+<img src="docs/screenshots/real/pc-oscuro-fotos.png" width="49%" alt="Photos - dark">
+</p>
+
+### Devices
+
+Pair with a QR code, over Wi-Fi or a USB cable.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-dispositivos.png" width="49%" alt="Devices - light">
+<img src="docs/screenshots/real/pc-oscuro-dispositivos.png" width="49%" alt="Devices - dark">
+</p>
+
+### Alero Vault
+
+Encrypted notes and files.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-vault.png" width="49%" alt="Alero Vault - light">
+<img src="docs/screenshots/real/pc-oscuro-vault.png" width="49%" alt="Alero Vault - dark">
+</p>
+
+### Appearance
+
+Theme, background color, accent color and AMOLED mode.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-apariencia.png" width="49%" alt="Appearance - light">
+<img src="docs/screenshots/real/pc-oscuro-apariencia.png" width="49%" alt="Appearance - dark">
+</p>
+
+### Settings
+
+Device name, file reception and sounds.
+
+<p>
+<img src="docs/screenshots/real/pc-claro-ajustes.png" width="49%" alt="Settings - light">
+<img src="docs/screenshots/real/pc-oscuro-ajustes.png" width="49%" alt="Settings - dark">
+</p>
+
+
+</details>
+
+## On the phone
+
+### Light theme
+
+<p align="center">
+<img src="docs/screenshots/real/android-claro-inicio.png" width="24%" alt="Home, light theme">
+<img src="docs/screenshots/real/android-claro-archivos.png" width="24%" alt="Files, light theme">
+<img src="docs/screenshots/real/android-claro-dispositivos.png" width="24%" alt="Devices, light theme">
+<img src="docs/screenshots/real/android-claro-ajustes.png" width="24%" alt="Settings, light theme">
+</p>
+
+### Dark theme
+
+<p align="center">
+<img src="docs/screenshots/real/android-oscuro-inicio.png" width="24%" alt="Home, dark theme">
+<img src="docs/screenshots/real/android-oscuro-archivos.png" width="24%" alt="Files, dark theme">
+<img src="docs/screenshots/real/android-oscuro-dispositivos.png" width="24%" alt="Devices, dark theme">
+<img src="docs/screenshots/real/android-oscuro-ajustes.png" width="24%" alt="Settings, dark theme">
+</p>
+
+### Appearance
+
+Choose the light or dark theme, Alero style and AMOLED mode.
+
+<p align="center">
+<img src="docs/screenshots/real/android-claro-apariencia.png" width="24%" alt="Appearance, light theme">
+<img src="docs/screenshots/real/android-oscuro-apariencia.png" width="24%" alt="Appearance, dark theme">
+</p>
+
+## Material 3 Expressive
+
+On Android you can use Alero’s own identity or the Material 3 Expressive tonal palette, taken from the wallpaper or from a color you pick.
+
+<p align="center">
+<img src="docs/screenshots/real/expressive-claro-inicio.png" width="24%" alt="Home, Material 3 Expressive, light theme">
+<img src="docs/screenshots/real/expressive-oscuro-inicio.png" width="24%" alt="Home, Material 3 Expressive, dark theme">
+<img src="docs/screenshots/real/expressive-violeta-inicio.png" width="24%" alt="Home, Material 3 Expressive, violet accent">
+<img src="docs/screenshots/real/expressive-coral-inicio.png" width="24%" alt="Home, Material 3 Expressive, coral accent">
+</p>
+
+<details><summary><b>Devices and Appearance in Expressive</b></summary>
+<br>
+
+<p align="center">
+<img src="docs/screenshots/real/expressive-claro-dispositivos.png" width="24%" alt="Devices, Material 3 Expressive, light theme">
+<img src="docs/screenshots/real/expressive-oscuro-dispositivos.png" width="24%" alt="Devices, Material 3 Expressive, dark theme">
+<img src="docs/screenshots/real/expressive-claro-apariencia.png" width="24%" alt="Appearance, Material 3 Expressive, light theme">
+<img src="docs/screenshots/real/expressive-oscuro-apariencia.png" width="24%" alt="Appearance, Material 3 Expressive, dark theme">
+</p>
+
+</details>
+
+## Alero Island
+
+An island at the top of the computer’s screen: music with lyrics, notifications, calls, transfers, controls and system status.
+
+<img src="docs/screenshots/real/isla-oscuro.png" width="100%" alt="Alero Island - dark">
+
+<details>
+<summary><b>View Alero Island in light theme</b></summary>
+
+<img src="docs/screenshots/real/isla-claro.png" width="100%" alt="Alero Island - light">
+
+</details>
+
+<details>
+<summary><b>Synced lyrics, system status, calendar and Pomodoro</b></summary>
+
+<img src="docs/screenshots/real/isla-extra.png" width="100%" alt="Alero Island">
+
+</details>
+
+> The screens are real captures of Alero on a Windows 11 PC and a Pixel 9a, with the interface in Spanish; names, messages, numbers, photos, addresses and the QR code were replaced with made-up data. The Alero Island views are drawn by the island’s own renderer with sample data.
 
 ## Use
 
@@ -141,37 +304,15 @@ alero-cli watch | jq -c 'select(.event.type == "TransferFinished")'   # events a
 
 ## Build
 
-Requirements: Flutter **3.47.8** (Dart 3.13.7), Rust stable, Java 17+, Android SDK with NDK **29.0.14206865**, and Visual Studio C++ desktop tools for Windows. Windows packaging also needs Inno Setup 6. Linux needs the GTK 3, appindicator and D-Bus development packages listed in `tools/build-linux.sh`, plus `rpm` for the `.rpm`.
+See the [build guide](docs/BUILD.md) for prerequisites, commands and the source layout.
 
-```powershell
-cargo fetch --locked
-cargo test --locked --workspace
-cd app
-flutter pub get --enforce-lockfile
-flutter analyze --no-pub
-flutter test --no-pub
-cd ..
-./tools/build-android.ps1 -FlutterRoot C:/src/flutter
-./tools/build-windows.ps1 -FlutterRoot C:/src/flutter
-bash tools/build-linux.sh   # on Linux
-```
-
-The build scripts create packages and SHA-256 files in `dist/`. scrcpy is downloaded from its pinned upstream release and checked against its SHA-256 hash. Third-party notices and source licenses are bundled with both apps.
-
-Development and checks run in a private repository. Its **Packages** workflow first calls **Checks** for the same commit and keeps the Windows and Android packages as private workflow artifacts; Linux packages are built and installed on Debian and Fedora by this repository's workflow. A release is promoted by pushing a source snapshot and a `v*` tag to this repository, whose release workflow builds and signs the Android APK and the Windows and Linux packages and creates a draft release; it is published only after manual testing. The private Git history and signing material are never copied. See [the cloud development and release guide](docs/DEVELOPMENT.md).
+Development and tests take place in a private repository. Packages are built and signed by this repository's release workflow when a version tag is pushed, and are published as a draft release that is tested before it is made public.
 
 ## Signing and limitations
 
 The Android builds keep one signing identity so each release updates the previous one. It is not a production certificate. Google Play Protect may block APKs downloaded from GitHub because the app declares sensitive capabilities (notification access, SMS), even when the APK is signed correctly; see [Play Protect's developer guidance](https://developers.google.com/android/play-protect/warning-dev-guidance). The Windows installer has no commercial Authenticode signature.
 
 The Linux packages are not signed. All supported packages must be built and verified before a public release.
-
-## Source layout
-
-- `core/`: Rust pairing, TLS and resumable transfers.
-- `daemon/`: tray service and native remote control for Windows and Linux.
-- `app/`: Flutter UI, Kotlin Android integration, and the Windows and Linux runners.
-- `tools/`, `packaging/`: build scripts, installer and notices.
 
 ## Security
 
