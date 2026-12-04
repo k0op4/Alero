@@ -224,8 +224,6 @@ An island at the top of the computer’s screen: music with lyrics, notification
 
 </details>
 
-> The screens are real captures of Alero on a Windows 11 PC and a Pixel 9a, with the interface in Spanish; names, messages, numbers, photos, addresses and the QR code were replaced with made-up data. The Alero Island views are drawn by the island’s own renderer with sample data.
-
 ## Use
 
 1. Install the Android ARM64 APK and the Windows x64 installer from the same release. The installer program itself is 32-bit (Inno Setup); it installs the 64-bit app. Windows 11 on ARM runs it through x64 emulation; native ARM64 and 32-bit x86 builds are not available.

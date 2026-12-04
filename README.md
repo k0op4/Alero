@@ -39,7 +39,7 @@ Sin cuenta, sin nube y sin servidores.
 | Explorar, renombrar y borrar los archivos del teléfono | Explorar las carpetas que comparte la computadora |
 | Notificaciones con respuesta, SMS y llamadas | Touchpad, teclado y teclas multimedia para la computadora |
 | Pantalla, cámara, webcam y grabación del teléfono (scrcpy) | La pantalla de la computadora en vivo, con su puntero |
-| Controles rápidos: No molestar, linterna, volumen, buscar mi teléfono | El teléfono como segundo monitor de Windows |
+| Controles rápidos: No molestar, linterna, volumen, buscar mi teléfono | |
 | Portapapeles compartido | Portapapeles compartido |
 
 ## En la computadora
@@ -218,8 +218,6 @@ Una isla en la parte superior de la pantalla de la computadora: música con letr
 <img src="docs/screenshots/real/isla-extra.png" width="100%" alt="Alero Island">
 
 </details>
-
-> Las pantallas son capturas reales de Alero en un PC con Windows 11 y un Pixel 9a; nombres, mensajes, números, fotos, direcciones y el código QR se reemplazaron por datos inventados. Las vistas de Alero Island las dibuja el propio motor de la isla con datos de ejemplo.
 
 ## Cómo funciona
 
