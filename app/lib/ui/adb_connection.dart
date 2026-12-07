@@ -272,8 +272,10 @@ class _WirelessDialogState extends State<_WirelessDialog> {
       _busy = true;
       _error = null;
     });
+    var paired = false;
     try {
       await Scrcpy.pair(ip, at.split(':').last, _qrPass);
+      paired = true;
       String? address;
       // The connect service can take a few seconds to show up after pairing.
       for (var i = 0; i < 8 && address == null; i++) {
@@ -291,8 +293,11 @@ class _WirelessDialogState extends State<_WirelessDialog> {
         setState(() {
           _error = e.message;
           _useQr = false;
-          _pair = false;
-          _ip.text = ip;
+          // Until pairing succeeds that address is only what someone on the network announced.
+          if (paired) {
+            _pair = false;
+            _ip.text = ip;
+          }
         });
       }
     } catch (_) {

@@ -56,6 +56,17 @@ pub struct Remote {
     held: Mutex<HashMap<(String, String), Instant>>,
 }
 
+/// Where screenshots wait to be sent: inside the user's own data folder, never a shared /tmp.
+fn captures_dir(data: &std::path::Path) -> std::io::Result<PathBuf> {
+    let dir = data.join("captures");
+    let mut make = std::fs::DirBuilder::new();
+    make.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(&dir)?;
+    Ok(dir)
+}
+
 fn jpeg(w: u32, h: u32, bgra: &[u8], quality: u8) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     jpeg_encoder::Encoder::new(&mut out, quality).encode(bgra, w as u16, h as u16, jpeg_encoder::ColorType::Bgra).ok()?;
@@ -289,6 +300,7 @@ impl Remote {
             "pb.x.remote.button" => {
                 let button = s("button");
                 if matches!(button, "left" | "right" | "middle") {
+                    self.notice(engine, peer, crate::lang::t("controla este equipo", "is controlling this computer"));
                     let down = b["down"] == true;
                     let key = (peer.to_owned(), button.to_owned());
                     let mut held = self.held.lock().unwrap();
@@ -303,7 +315,10 @@ impl Remote {
                     sys::button(s("button"), false);
                 }
             }
-            "pb.x.remote.scroll" => sys::scroll(f("dy").clamp(-50.0, 50.0), f("dx").clamp(-50.0, 50.0)),
+            "pb.x.remote.scroll" => {
+                self.notice(engine, peer, crate::lang::t("controla este equipo", "is controlling this computer"));
+                sys::scroll(f("dy").clamp(-50.0, 50.0), f("dx").clamp(-50.0, 50.0))
+            }
             "pb.x.remote.key" => {
                 self.notice(engine, peer, crate::lang::t("usa el teclado de este equipo", "is using this computer's keyboard"));
                 let mods: Vec<String> = b["mods"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -314,9 +329,11 @@ impl Remote {
                 sys::text(s("text"));
             }
             "pb.x.remote.media" => {
+                self.notice(engine, peer, crate::lang::t("controla este equipo", "is controlling this computer"));
                 sys::media_key(s("action"));
             }
             "pb.x.remote.power" => {
+                self.notice(engine, peer, crate::lang::t("controla este equipo", "is controlling this computer"));
                 // The phone asks for confirmation first; the PC locks, sleeps or shuts down.
                 let ok = sys::power(s("action"));
                 let _ = engine.send_message(peer, "pb.x.remote.power.result", json!({"action": s("action"), "ok": ok}));
@@ -382,30 +399,34 @@ impl Remote {
         thread::spawn(move || me.screen_loop(&engine, gen));
     }
 
+    /// What session `gen` sends next: (peer, width, fps, monitor, own cursor, busy). None, and the session is
+    /// dropped, once the phone goes quiet or the user switches remote control off.
+    fn next_frame(&self, gen: u64) -> Option<(String, u32, u32, usize, bool, bool)> {
+        // Before the screen lock: this one takes its own and reads the file.
+        let allowed = self.allowed();
+        let mut g = self.screen.lock().unwrap();
+        match g.as_mut() {
+            Some(sc) if allowed && sc.gen == gen && sc.last_keepalive.elapsed() < SESSION_IDLE => {
+                // A lost ack must not stall the stream forever.
+                if sc.inflight > 0 && sc.last_ack.elapsed() > Duration::from_secs(3) {
+                    sc.inflight = 0;
+                }
+                Some((sc.peer.clone(), sc.width, sc.fps, sc.monitor, sc.cursor, sc.inflight >= 2))
+            }
+            _ => {
+                if g.as_ref().is_some_and(|sc| sc.gen == gen) {
+                    *g = None;
+                }
+                None
+            }
+        }
+    }
+
     fn screen_loop(&self, engine: &Engine, gen: u64) {
         let (mut seq, mut last_print, mut last_sent) = (0u64, 0u64, Instant::now() - Duration::from_secs(10));
         let mut pointer: Option<Option<(f64, f64)>> = None;
         let mut misses = 0u32;
-        loop {
-            let (peer, width, fps, monitor, own_cursor, busy) = {
-                let mut g = self.screen.lock().unwrap();
-                match g.as_mut() {
-                    Some(sc) if sc.gen == gen && sc.last_keepalive.elapsed() < SESSION_IDLE => {
-                        // A lost ack must not stall the stream forever.
-                        if sc.inflight > 0 && sc.last_ack.elapsed() > Duration::from_secs(3) {
-                            sc.inflight = 0;
-                        }
-                        (sc.peer.clone(), sc.width, sc.fps, sc.monitor, sc.cursor, sc.inflight >= 2)
-                    }
-                    _ => {
-                        let mut g = g;
-                        if g.as_ref().is_some_and(|sc| sc.gen == gen) {
-                            *g = None;
-                        }
-                        return;
-                    }
-                }
-            };
+        while let Some((peer, width, fps, monitor, own_cursor, busy)) = self.next_frame(gen) {
             let started = Instant::now();
             if sys::secure_desktop() {
                 // Nothing to capture until the prompt closes; the phone keeps the last picture and is told why.
@@ -483,8 +504,7 @@ impl Remote {
             return;
         };
         let Some(data) = jpeg(w, h, &pixels, 85) else { return };
-        let dir = std::env::temp_dir().join("alero-captures");
-        let _ = std::fs::create_dir_all(&dir);
+        let Ok(dir) = captures_dir(&self.data) else { return };
         // Old captures go away: the transfer has long finished with them.
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
@@ -525,8 +545,9 @@ impl Remote {
             let (mut app_of, mut app_name, mut app_icon) = (None::<String>, String::new(), String::new());
             loop {
                 let peers: Vec<String> = {
+                    let allowed = me.allowed();
                     let mut ws = me.watchers.lock().unwrap();
-                    ws.retain(|_, t| t.elapsed() < WATCH_IDLE);
+                    ws.retain(|_, t| allowed && t.elapsed() < WATCH_IDLE);
                     if ws.is_empty() {
                         *me.watching.lock().unwrap() = false;
                         return;
@@ -602,6 +623,35 @@ pub(crate) fn png_of(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     enc.set_color(png::ColorType::Rgba);
     enc.write_header().ok()?.write_image_data(rgba).ok()?;
     Some(out)
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn switching_remote_control_off_ends_the_screen_session() {
+        let data = std::env::temp_dir().join(format!("alero-allow-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let remote = Remote::new(data.clone());
+        let start = |gen| *remote.screen.lock().unwrap() = Some(Screen { peer: "p".into(), width: 960, fps: 8, monitor: 0, cursor: false, last_keepalive: Instant::now(), inflight: 0, last_ack: Instant::now(), gen });
+        std::fs::write(data.join("remote.json"), r#"{"allow": true}"#).unwrap();
+        start(1);
+        assert!(remote.next_frame(1).is_some());
+        std::fs::remove_file(data.join("remote.json")).unwrap();
+        assert!(remote.next_frame(1).is_none() && remote.screen.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn screenshots_stay_inside_the_data_folder() {
+        let data = std::env::temp_dir().join(format!("alero-captures-test-{}", std::process::id()));
+        let dir = captures_dir(&data).unwrap();
+        assert!(dir.is_dir() && dir.parent() == Some(data.as_path()));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&dir.metadata().unwrap().permissions()) & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }
 
 #[cfg(test)]

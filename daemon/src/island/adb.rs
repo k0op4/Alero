@@ -54,7 +54,8 @@ fn run_raw(args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-/// From `adb devices`: the phone's wireless-debugging serial (`ip:port`), else the only ready device.
+/// From `adb devices`: the phone's wireless-debugging serial (`ip:port`), else the only ready device if it is on a
+/// USB cable or listed by its mDNS name (a phone the owner paired). Another address or an emulator never is.
 pub fn serial_in(devices: &str, ip: &str) -> Option<String> {
     let ready: Vec<&str> = devices
         .lines()
@@ -66,7 +67,8 @@ pub fn serial_in(devices: &str, ip: &str) -> Option<String> {
         })
         .collect();
     let by_ip = ready.iter().find(|s| !ip.is_empty() && s.starts_with(&format!("{ip}:")));
-    by_ip.or(if ready.len() == 1 { ready.first() } else { None }).map(|s| s.to_string())
+    let named = |s: &&&str| !s.contains(':') && !s.starts_with("emulator-");
+    by_ip.or(ready.first().filter(|s| ready.len() == 1 && named(s))).map(|s| s.to_string())
 }
 
 pub fn radios_in(out: &str) -> Radios {
@@ -135,7 +137,10 @@ mod tests {
     fn the_phone_is_found_by_its_ip_or_as_the_only_device() {
         let list = "List of devices attached\n192.168.1.20:41257\tdevice\nemulator-5554\toffline\n";
         assert_eq!(serial_in(list, "192.168.1.20").as_deref(), Some("192.168.1.20:41257"));
-        assert_eq!(serial_in(list, "10.0.0.2").as_deref(), Some("192.168.1.20:41257"));
+        // Another network device is never taken for the phone; a USB cable or mDNS name alone is.
+        assert_eq!(serial_in(list, "10.0.0.2"), None);
+        assert!(serial_in("List of devices attached\nadb-X1-ab._adb-tls-connect._tcp\tdevice\n", "10.0.0.2").is_some());
+        assert_eq!(serial_in("List of devices attached\n4A021JEBF\tdevice\n", "10.0.0.2").as_deref(), Some("4A021JEBF"));
         let two = "List of devices attached\nA\tdevice\nB\tdevice\n";
         assert_eq!(serial_in(two, "10.0.0.2"), None);
         assert_eq!(serial_in("List of devices attached\n", ""), None);

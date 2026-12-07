@@ -45,6 +45,8 @@ const Map<String, String> kEnglish = {
       'On the phone, tap the Alero notice and allow access to “Do Not Disturb”.',
   'Falta un permiso en el teléfono.': 'A permission is missing on the phone.',
   'El teléfono no pudo hacerlo.': 'The phone couldn\'t do it.',
+  'Actívalo en el teléfono: Alero › Ajustes › Llamadas o Mensajes en el ordenador.':
+      'Turn it on on the phone: Alero › Settings › Calls or Messages on the computer.',
   'Activa las llamadas en el teléfono: Alero › Ajustes › Llamadas en el ordenador.':
       'Turn on calls on the phone: Alero › Settings › Calls on the computer.',
   'Falta el permiso de llamadas en el teléfono.':
@@ -1083,7 +1085,9 @@ const Map<String, String> kEnglish = {
   'Contraer menú': 'Collapse menu',
   'Ningún dispositivo': 'No device',
   'Conectado': 'Connected',
-  '{} conectados': '{} connected',
+  'Cambiar de dispositivo': 'Switch device',
+  'Conectar un dispositivo': 'Connect a device',
+  'Administrar dispositivos': 'Manage devices',
   'Un archivo': 'One file',
   '{} archivos': '{} files',
   'Texto: «{}»': 'Text: “{}”',

@@ -1,5 +1,33 @@
 # Cambios
 
+## 3.1.1 (3.1.1) — 2026-12-07
+
+### Security
+
+- **Android:** another app could make Alero offer its private files in a share sheet. Closed.
+- Forgetting or disconnecting a device now also stops its file transfers and queued messages. Each sender writes its own partial file; partial downloads left by older versions start over.
+- Devices that have not proven who they are can no longer fill every incoming connection.
+- **Linux:** the data folder is private to your user; update packages, screenshots and temporary files no longer go to the shared `/tmp`.
+- **Computer:** replies from the island go to the phone that sent the notification; opening a received file cannot be tricked by commas in its name; a sender's name cannot act as a PowerShell parameter; turning remote control off ends the screen and media streams at once; more file types are never opened from a notification.
+- Vault dialogs close when the vault locks; a failed QR pairing no longer fills in the address announced on the network.
+
+### Alero Island
+
+- **Every player shows:** any app or website that plays something to listen to or watch (Sonora, Spotifast, a web player, YouTube…), no longer only a fixed list of music services. Short-video feeds (TikTok, Reels, Shorts) and the voice notes and calls of messaging apps stay out.
+- In a browser, the player says which site plays it ("Channel · YouTube").
+- When a voice note or a paused player is in front, the island shows the one that is playing, and its buttons and cover follow that same player.
+- Covers from browsers and web apps: asked again while they are still on their way, and converted when they come in a format the island could not read.
+- **Lyrics for every player**, not only Spotify, YouTube Music, Tidal, Apple Music and Deezer. Video titles are understood as songs ("Band - Song (Official Video)", channels "Band - Topic" or "BandVEVO").
+
+### Fixes and smoothness
+
+- **Android 9 and older:** a received file stayed in Alero's private folder while the app said "received". It now lands in Downloads/Alero.
+- Two phones paired with each other no longer answer each other's replies in a loop ("the phone could not do it").
+- The "Received from…" notice closes by itself after 5 seconds when everything arrived, and a single file shows its type instead of decoding the photo.
+- **Phones with little memory:** tabs stay alive, the image cache is smaller and animations run at normal speed. Transfer progress is reported at most ten times a second.
+- **Computer:** the mouse wheel scrolls smoothly and page animations are faster.
+- **Island:** new agenda, Pomodoro, player and lyrics pages; the Status tab no longer repeats the buttons; the Capture button opens Windows' snipping tool; springs are about 30 % faster.
+
 ## 3.1.0 (3.1.0) — 2026-12-02
 
 Sounds, an island with its own pages, a vault that really moves files, and Alero working where Wi-Fi does not. Install the Android APK and the Windows or Linux package from this version together.

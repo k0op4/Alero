@@ -108,7 +108,8 @@ pub fn runs_code(path: &std::path::Path) -> bool {
         "exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "bat", "cmd", "com", "scr", "pif", "ps1", "psm1",
         "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "cpl", "msc", "jar", "lnk", "url", "reg", "inf", "dll", "sys",
         "appref-ms", "application", "gadget", "settingcontent-ms", "chm", "msp", "scf", "sct", "wsc", "xll", "website",
-        "library-ms", "search-ms", "diagcab", "iso", "img", "vhd", "vhdx", "py", "pyw",
+        "library-ms", "search-ms", "diagcab", "iso", "img", "vhd", "vhdx", "py", "pyw", "pyz", "pyzw", "msu",
+        "appcontent-ms", "accde", "ade",
         // Active content the shell hands to a privileged handler: macro Office files, themes, remote desktop,
         // installers by reference, web queries and old shell scraps.
         "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "ppsm", "sldm", "theme", "themepack",
@@ -296,15 +297,26 @@ pub fn transfer_clear(id: &str) {
 /// Opens a received file with its default app, as the toast's "Abrir" does; never one that runs code.
 pub fn open_path(path: &std::path::Path) {
     if !runs_code(path) {
-        let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        let _ = explorer("", path).spawn();
     }
 }
 
 /// Opens the file's folder in Explorer with the file selected.
 pub fn show_in_folder(path: &std::path::Path) {
+    let _ = explorer("/select,", path).spawn();
+}
+
+/// Explorer reads its command line itself and splits it at commas: the path is always quoted (the quotes go
+/// around the path only; Windows names cannot hold one).
+fn explorer(switch: &str, path: &std::path::Path) -> std::process::Command {
     use std::os::windows::process::CommandExt;
-    // Explorer reads `/select,"path"` itself: the quotes go around the path only.
-    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    let mut arg = std::ffi::OsString::from(switch);
+    arg.push("\"");
+    arg.push(path);
+    arg.push("\"");
+    let mut c = std::process::Command::new(crate::sys::system_program("explorer.exe"));
+    c.raw_arg(arg);
+    c
 }
 
 /// The result card of a received file: replaces the progress card, with a thumbnail when it is a small image.
@@ -383,6 +395,13 @@ mod tests {
         assert_eq!(file_uri(Path::new(r"C:\Users\Nicolás\Downloads\Alero\a b#1.pdf")), "file:///C:/Users/Nicol%C3%A1s/Downloads/Alero/a%20b%231.pdf");
         assert!(runs_code(Path::new("setup.EXE")) && runs_code(Path::new("x.ps1")) && runs_code(Path::new("a.lnk")));
         assert!(runs_code(Path::new(".bat")) && runs_code(Path::new(r"C:\x\.LNK")) && runs_code(Path::new("q.docm")) && runs_code(Path::new("a.theme")));
+        for name in ["a.pyz", "a.pyzw", "a.msu", "a.appcontent-ms", "a.accde", "a.ADE"] {
+            assert!(runs_code(Path::new(name)), "{name}");
+        }
+        // A comma must not reach Explorer outside quotes: "evil.cmd,.txt" is one file.
+        let c = explorer("", Path::new(r"C:\x\evil.cmd,.txt"));
+        assert!(Path::new(c.get_program()).is_absolute());
+        assert_eq!(c.get_args().collect::<Vec<_>>(), [r#""C:\x\evil.cmd,.txt""#]);
         let (v, a, r) = progress_text(5 << 20, 10 << 20, 1 << 20);
         assert_eq!((v.as_str(), a.as_str(), r.as_str()), ("0.500", "5.0 MB de 10.0 MB", "1.0 MB/s"));
         assert_eq!(progress_text(0, 0, 0).0, "indeterminate");

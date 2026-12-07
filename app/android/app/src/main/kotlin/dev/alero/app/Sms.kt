@@ -44,7 +44,10 @@ object Sms {
     fun readable() = has(Manifest.permission.READ_SMS)
     fun allowed() = Prefs.sms(ctx) && readable()
 
+    private val requests = setOf("pb.x.sms.threads.request", "pb.x.sms.thread", "pb.x.sms.send")
+
     fun handle(peer: String, kind: String, body: JSONObject) {
+        if (kind !in requests) return // an answer ("denied", "threads") from another phone is never answered back
         if (!allowed()) {
             Bridge.sendTo(peer, "pb.x.sms.denied", JSONObject().put("reason", if (Prefs.sms(ctx)) "no_permission" else "not_allowed"))
             return
@@ -234,6 +237,7 @@ object Sms {
                 // dropping it after ten quiet minutes left its Mensajes frozen.
                 val here = Bridge.connected().toSet()
                 watchers.keys.removeIf { it !in here }
+                if (!allowed()) watchers.clear() // switched off since they asked
                 if (watchers.isEmpty()) {
                     ctx.contentResolver.unregisterContentObserver(this)
                     observer = null

@@ -102,3 +102,17 @@ begin
   StopAlero();
   Result := True;
 end;
+
+{ Removes the firewall rule the installer added. The uninstaller is not elevated, so this asks for permission, and
+  only when the rule exists (reading it needs none). Not [UninstallRun]: its Check and Tasks are evaluated at
+  install time. Declining the prompt leaves the rule and the uninstall goes on. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Netsh: String;
+  Code: Integer;
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  Netsh := ExpandConstant('{sys}\netsh.exe');
+  if Exec(Netsh, 'advfirewall firewall show rule name="Alero"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    ShellExec('runas', Netsh, 'advfirewall firewall delete rule name="Alero"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;

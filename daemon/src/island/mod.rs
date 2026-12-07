@@ -125,10 +125,10 @@ impl Exec for EngineExec {
                     None => (true, t("Buscando tus dispositivos", "Looking for your devices").into(), t("Se conectarán en cuanto respondan", "They connect as soon as they answer").into()),
                 });
             }
-            Cmd::NotifRead(key) => return self.send(&ctx.target, "pb.x.notif.action", json!({"key": key, "action": "read"})),
-            Cmd::NotifReply { key, text } => {
+            Cmd::NotifRead { key, peer } => return self.send(&peer, "pb.x.notif.action", json!({"key": key, "action": "read"})),
+            Cmd::NotifReply { key, peer, text } => {
                 let request = format!("island-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
-                return self.send(&ctx.target, "pb.x.notif.reply", json!({"key": key, "text": text, "request": request}));
+                return self.send(&peer, "pb.x.notif.reply", json!({"key": key, "text": text, "request": request}));
             }
             Cmd::OpenFile(p) => crate::platform::open_path(&p),
             Cmd::ShowFile(p) => crate::platform::show_in_folder(&p),

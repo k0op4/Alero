@@ -33,8 +33,8 @@ internal object ReceivedFiles {
         if (uri == null) {
             val file = File(path)
             require(file.isFile && file.canRead()) { "missing file" }
-            uri = try { androidx.core.content.FileProvider.getUriForFile(c, "${c.packageName}.files", file) }
-            catch (_: IllegalArgumentException) { Uri.fromFile(file) }
+            // Throws outside file_paths.xml's roots: Alero's private files are never copied out to be handed to others.
+            uri = androidx.core.content.FileProvider.getUriForFile(c, "${c.packageName}.files", file)
         }
         if (uri?.scheme == "file") {
             val source = File(uri!!.path!!)

@@ -100,16 +100,17 @@ impl Motion {
     pub fn new(style: Style) -> Self {
         let base = Self {
             style,
-            expand: (0.46, 0.72),
-            collapse: (0.38, 0.88),
-            page: (0.42, 0.80),
-            content: (0.26, 1.0),
-            content_delay: 0.07,
+            // Quick: at 0.46 s the island took about a second to settle and read as slow.
+            expand: (0.32, 0.76),
+            collapse: (0.26, 0.90),
+            page: (0.29, 0.84),
+            content: (0.18, 1.0),
+            content_delay: 0.04,
             content_scale: 0.90,
         };
         match style {
             Style::Normal => base,
-            Style::Soft => Self { expand: (0.52, 0.90), collapse: (0.42, 0.95), page: (0.46, 0.92), content_scale: 0.95, ..base },
+            Style::Soft => Self { expand: (0.40, 0.92), collapse: (0.32, 0.95), page: (0.35, 0.92), content_scale: 0.95, ..base },
             // The springs are still there but so stiff that they settle at once.
             Style::Off => Self { style, expand: (0.04, 1.0), collapse: (0.04, 1.0), page: (0.04, 1.0), content: (0.04, 1.0), content_delay: 0.0, content_scale: 1.0 },
         }

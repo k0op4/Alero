@@ -60,6 +60,9 @@ class Net {
     urls.add(u.toString());
     if (down) throw const SocketException('offline');
     if (u.host == 'storage.googleapis.com') return csv(rows);
+    if (u.host == 'www.wikidata.org') {
+      return utf8.encode(jsonEncode({'search': []}));
+    }
     if (u.host == 'commons.wikimedia.org') {
       final pages = files[u.queryParameters['gsrsearch']] ?? [];
       return utf8.encode(
@@ -332,5 +335,49 @@ void main() {
       hub.pairPrompt?.code,
       '123456',
     ); // it used to accept silently, leaving the code only on the computer
+  });
+
+  test('body size: exact Wikidata label only, in millimetres; listed models need none', () async {
+    Map mm(String n) => {
+      'mainsnak': {
+        'datavalue': {
+          'value': {'amount': n, 'unit': 'http://www.wikidata.org/entity/Q174789'},
+        },
+      },
+    };
+    Future<Uint8List> net(Uri u) async {
+      if (u.host != 'www.wikidata.org') throw const SocketException('only wikidata');
+      return utf8.encode(
+        jsonEncode(
+          u.queryParameters['action'] == 'wbsearchentities'
+              ? {
+                  'search': [
+                    {'id': 'Q2', 'label': 'Pixel 8 Pro'},
+                    {'id': 'Q1', 'label': 'Pixel 8'},
+                  ],
+                }
+              : {
+                  'entities': {
+                    u.queryParameters['ids']!: {
+                      'claims': {
+                        'P2048': [mm('+150.5')],
+                        'P2049': [mm('+70.8')],
+                      },
+                    },
+                  },
+                },
+        ),
+      );
+    }
+
+    final i = DeviceImages(() async => dir, fetch: net);
+    final eight = await i.look(
+      const PhoneId(manufacturer: 'Google', model: 'Pixel 8', device: 'shiba', marketName: 'Pixel 8'),
+    );
+    expect(eight.body?.label, '150.5 × 70.8 mm');
+    final zte = await i.look(
+      const PhoneId(manufacturer: 'ZTE', model: 'ZTE Blade A5 2020', device: 'P963F50'),
+    );
+    expect(zte.body?.h, 156.7);
   });
 }

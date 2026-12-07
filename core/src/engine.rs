@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::thread;
@@ -36,7 +36,10 @@ use crate::transfer::{receive_file_ex, safe_rel, send_file_ex, TransferError, DE
 
 pub const PROTOCOL: u64 = 1;
 pub const DEFAULT_PORT: u16 = 41420;
+/// Incoming connections that have not proven who they are yet: per source address, and four times that in total.
 const MAX_HANDSHAKES: usize = 16;
+/// An incoming connection must prove who it is (trusted hello, or pairing nonces exchanged) within this time.
+const PRE_AUTH: Duration = Duration::from_secs(15);
 /// Devices listed at once; unpaired ones leave after 25 s of silence.
 const MAX_PEERS: usize = 128;
 const PING_EVERY: Duration = Duration::from_secs(10);
@@ -310,12 +313,36 @@ struct Inner {
     sink: Arc<dyn EventSink>,
     stop: AtomicBool,
     seq: AtomicU64,
-    inflight: AtomicUsize,
+    /// Unauthenticated incoming connections per source address (see [`Unproven`]).
+    unproven: Mutex<HashMap<IpAddr, usize>>,
     disco_status: Mutex<String>,
     /// One ordered queue (and one kept-open connection) per peer for app messages.
     msg_queues: Mutex<HashMap<String, Sender<Value>>>,
     /// Paired devices the user disconnected: no control, message or file connection either way.
     paused: RwLock<HashSet<String>>,
+}
+
+/// An incoming connection that has not proven who it is yet. It holds an admission slot (see [`admit`]) and a
+/// watchdog cuts its socket at PRE_AUTH; `release` frees both once it is a trusted device or a real pairing.
+struct Unproven {
+    inner: Arc<Inner>,
+    ip: IpAddr,
+    /// Dropping it stops the watchdog.
+    watchdog: Option<Sender<()>>,
+}
+
+impl Unproven {
+    fn release(&mut self) {
+        if self.watchdog.take().is_some() {
+            unadmit(&mut lk(&self.inner.unproven), self.ip);
+        }
+    }
+}
+
+impl Drop for Unproven {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 fn lk<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -463,11 +490,14 @@ impl Inner {
     }
 
     /// Records what we just heard about a peer. True when it is new, changed, or had been silent for a while.
-    fn note_peer(&self, id: &str, name: &str, addr: Option<SocketAddr>) -> bool {
+    /// `authenticated`: it came over a connection pinned to the peer's certificate. An announcement is not: it may
+    /// still point a paired device's dials elsewhere (needed after an IP change), but not rename it or save the address.
+    fn note_peer(&self, id: &str, name: &str, addr: Option<SocketAddr>, authenticated: bool) -> bool {
         if id == self.id.device_id {
             return false;
         }
-        let name = clean(name);
+        let paired = self.is_trusted(id);
+        let name = if authenticated || !paired { clean(name) } else { String::new() };
         let mut moved = None;
         let changed = self.with_peer(id, |p| {
             let c = (!name.is_empty() && p.name != name) || (addr.is_some() && p.addr != addr) || p.seen.elapsed() > Duration::from_secs(25);
@@ -487,7 +517,7 @@ impl Inner {
             p.seen = Instant::now();
             c
         });
-        if let Some(a) = moved {
+        if let Some(a) = moved.filter(|_| authenticated) {
             self.remember_addr(id, a);
         }
         if changed {
@@ -603,7 +633,7 @@ impl Inner {
 
     // --- incoming connections ----------------------------------------------------------------------------
 
-    fn handle_incoming(self: &Arc<Self>, tcp: TcpStream) -> Result<(), String> {
+    fn handle_incoming(self: &Arc<Self>, tcp: TcpStream, slot: &mut Unproven) -> Result<(), String> {
         let ip = tcp.peer_addr().map_err(|e| e.to_string())?.ip();
         let mut tls = self.accept_tls(tcp)?;
         let peer_id = tls.peer_id()?;
@@ -643,11 +673,14 @@ impl Inner {
                 return Ok(());
             }
         }
+        if kind != "pair" {
+            slot.release(); // a trusted device: its connection may last, and must not hold a stranger's slot
+        }
         write_frame(&mut tls, &self.hello(&kind)).map_err(|e| e.code().to_string())?;
         let addr = (port > 0 && port < 65536).then(|| SocketAddr::new(ip, port as u16));
-        self.note_peer(&peer_id, &name, addr);
+        self.note_peer(&peer_id, &name, addr, true);
         match kind.as_str() {
-            "pair" => self.run_pair(tls, &peer_id, &name, true),
+            "pair" => self.run_pair(tls, &peer_id, &name, true, Some(slot)),
             "control" => self.run_control(tls, peer_id, false),
             "msg" => self.run_msg_in(tls, &peer_id),
             _ => self.run_data_in(tls, &peer_id),
@@ -691,6 +724,10 @@ impl Inner {
 
     /// Sends one message over the kept-open connection, opening it first if needed.
     fn msg_once(&self, conn: &mut Option<Tls>, peer_id: &str, m: &Value) -> Result<(), String> {
+        // Messages queued before a revoke or a pause stay in the queue: they must not go out after it.
+        if !self.is_trusted(peer_id) {
+            return Err("NOT_TRUSTED".into());
+        }
         if self.is_paused(peer_id) {
             return Err("PAUSED".into());
         }
@@ -740,9 +777,13 @@ impl Inner {
     }
     // --- pairing -----------------------------------------------------------------------------------------
 
-    fn run_pair(self: &Arc<Self>, mut tls: Tls, peer_id: &str, name: &str, incoming: bool) -> Result<(), String> {
-        // Still on the short handshake timeouts: a stranger cannot hold this step open.
+    fn run_pair(self: &Arc<Self>, mut tls: Tls, peer_id: &str, name: &str, incoming: bool, slot: Option<&mut Unproven>) -> Result<(), String> {
+        // Still on the short handshake timeouts and the PRE_AUTH watchdog: a stranger cannot hold this step open.
         let (dialer, listener) = pair_nonces(&mut tls, incoming)?;
+        // A real pairing from here on; the wait for the user is bounded by the pair_wait cap and the rate limit.
+        if let Some(s) = slot {
+            s.release();
+        }
         tls.timeouts(PAIR_TIMEOUT + Duration::from_secs(10));
         let code = sas_code(&tls.exporter()?, &self.id.device_id, peer_id, &dialer, &listener);
         let (tx, rx) = channel();
@@ -909,7 +950,7 @@ impl Inner {
     fn dial_control(self: Arc<Self>, id: String, addr: SocketAddr, quiet: bool, resume: bool) {
         let r = (|| {
             let mut tls = self.dial(addr, Some(&id))?;
-            if resume {
+            let name = if resume {
                 write_frame(&mut tls, &self.hello_resume()).map_err(|e| e.code().to_string())?;
                 let r = read_frame(&mut tls).map_err(|e| e.code().to_string())?;
                 match r["type"].as_str() {
@@ -918,9 +959,13 @@ impl Inner {
                     _ => return Err("PROTOCOL".into()),
                 }
                 self.with_peer(&id, |p| p.resume = false);
+                clean(r["body"]["name"].as_str().unwrap_or(""))
             } else {
-                self.hello_out(&mut tls, "control")?;
-            }
+                self.hello_out(&mut tls, "control")?
+            };
+            // The pinned dial answered: this address and name are the device's own, not an announcement's claim.
+            self.note_peer(&id, &name, None, true);
+            self.remember_addr(&id, addr);
             self.run_control(tls, id.clone(), true)
         })();
         let mut state = (PeerState::Disconnected, String::new());
@@ -975,7 +1020,13 @@ impl Inner {
     }
 
     fn finish(&self, x: &Xfer, r: Result<String, (&str, String)>) {
-        lk(&self.xfers).remove(&x.id);
+        {
+            // Only its own record: a newer transfer with the same id (the sender retried) stays listed.
+            let mut xs = lk(&self.xfers);
+            if xs.get(&x.id).is_some_and(|c| std::ptr::eq(Arc::as_ptr(c), x)) {
+                xs.remove(&x.id);
+            }
+        }
         let (ok, code, message, path) = match r {
             Ok(path) => (true, String::new(), String::new(), path),
             Err((c, m)) => (false, c.to_string(), m, String::new()),
@@ -1005,8 +1056,13 @@ impl Inner {
         let cancel = Arc::new(AtomicBool::new(false));
         let cell: Mutex<Option<Arc<Xfer>>> = Mutex::new(None);
         let sock = tls.tcp().try_clone().ok();
+        // Trust and pause were checked at hello; the offer can come much later (or wait for the user), after a revoke.
+        let allowed = || self.is_trusted(peer_id) && !self.is_paused(peer_id);
         let mut decide = |id: &str, name: &str, size: u64| -> Result<(), String> {
             let id = if id.is_empty() || id.len() > 64 { random_id() } else { id.to_string() };
+            if !allowed() {
+                return Err("not trusted".into());
+            }
             if lk(&self.cancelled).contains(&id) {
                 return Err("cancelled".into());
             }
@@ -1023,7 +1079,14 @@ impl Inner {
             });
             if !self.auto_accept.load(Ordering::Relaxed) {
                 let (tx, rx) = channel();
-                lk(&self.offers).insert(id.clone(), tx);
+                {
+                    // The id is the sender's choice: one offer must not take over another's answer.
+                    let mut o = lk(&self.offers);
+                    if o.contains_key(&id) {
+                        return Err("busy".into());
+                    }
+                    o.insert(id.clone(), tx);
+                }
                 self.emit(Event::TransferOffer { id: id.clone(), peer_id: peer_id.into(), peer_name: peer_name.clone(), name: name.into(), size });
                 let yes = rx.recv_timeout(OFFER_TIMEOUT).unwrap_or(false);
                 lk(&self.offers).remove(&id);
@@ -1031,8 +1094,20 @@ impl Inner {
                     return Err("declined".into());
                 }
             }
-            if let Some(old) = lk(&self.xfers).insert(id.clone(), x.clone()) {
-                old.cancel.store(true, Ordering::Relaxed); // stale record of a dropped connection
+            {
+                // Checked under the lock revoke/disconnect take to cancel the peer's transfers (after dropping trust):
+                // either they see this transfer, or this sees the revoke.
+                let mut xs = lk(&self.xfers);
+                if !allowed() {
+                    return Err("not trusted".into());
+                }
+                if let Some(old) = xs.get(&id) {
+                    if !old.incoming || old.peer_id != peer_id {
+                        return Err("busy".into()); // another device's transfer (or one of ours) has this id
+                    }
+                    old.cancel.store(true, Ordering::Relaxed); // stale record of a dropped connection
+                }
+                xs.insert(id.clone(), x.clone());
             }
             self.emit(Event::TransferStarted { id, peer_id: peer_id.into(), peer_name: peer_name.clone(), name: name.into(), size, incoming: true });
             *lk(&cell) = Some(x);
@@ -1044,7 +1119,8 @@ impl Inner {
                 self.emit_progress(&mut meter, &x.id, done, total);
             }
         };
-        let r = receive_file_ex(&mut tls, &self.download_dir, &mut decide, &cancel, &mut progress);
+        // Each device writes its own `.part`, so another paired device cannot reach a partial it did not send.
+        let r = receive_file_ex(&mut tls, &self.download_dir, peer_id.get(..16).unwrap_or(peer_id), &mut decide, &cancel, &mut progress);
         let x = lk(&cell).take();
         match (r, x) {
             (Ok((_, path)), Some(x)) => self.finish(&x, Ok(path.to_string_lossy().into_owned())),
@@ -1063,7 +1139,8 @@ impl Inner {
         let mut attempt = 0u32;
         let mut meter = Meter::new();
         let result = loop {
-            if x.cancel.load(Ordering::Relaxed) {
+            // Also stops redialing a device forgotten or disconnected meanwhile (revoke/disconnect cancel it too).
+            if x.cancel.load(Ordering::Relaxed) || !self.is_trusted(&x.peer_id) || self.is_paused(&x.peer_id) {
                 break Err(("CANCELLED", "cancelled".to_string()));
             }
             let outcome: Result<(), TransferError> = (|| {
@@ -1171,7 +1248,7 @@ impl Inner {
                     continue;
                 }
                 let addr = (!connected).then(|| SocketAddr::new(from.ip(), port as u16));
-                let new = self.note_peer(id, b["name"].as_str().unwrap_or(""), addr);
+                let new = self.note_peer(id, b["name"].as_str().unwrap_or(""), addr, false);
                 let again = self.is_trusted(id)
                     && self.with_peer(id, |p| {
                         let due = p.state != PeerState::Connected && p.replied.map_or(true, |t| t.elapsed() > Duration::from_secs(5));
@@ -1246,7 +1323,7 @@ impl Engine {
             sink,
             stop: AtomicBool::new(false),
             seq: AtomicU64::new(1),
-            inflight: AtomicUsize::new(0),
+            unproven: Mutex::new(HashMap::new()),
             disco_status: Mutex::new(if cfg.discovery_port == 0 { "discovery off".into() } else { "starting".into() }),
             msg_queues: Mutex::new(HashMap::new()),
             paused: RwLock::new(store_paused),
@@ -1258,16 +1335,23 @@ impl Engine {
                     break;
                 }
                 let Ok(tcp) = c else { continue };
-                if me.inflight.fetch_add(1, Ordering::Relaxed) >= MAX_HANDSHAKES * 4 {
-                    me.inflight.fetch_sub(1, Ordering::Relaxed);
-                    continue; // shortcut: global cap, no per-IP limit; add one before exposing to hostile LANs
+                let (Ok(ip), Ok(cut)) = (tcp.peer_addr().map(|a| a.ip()), tcp.try_clone()) else { continue };
+                if !admit(&mut lk(&me.unproven), ip) {
+                    continue; // shortcut: per-address cap; many addresses together can still fill the total
                 }
+                // Per-read timeouts do not end a handshake fed one byte at a time: this cuts it at PRE_AUTH.
+                let (tx, rx) = channel::<()>();
+                thread::spawn(move || {
+                    if matches!(rx.recv_timeout(PRE_AUTH), Err(RecvTimeoutError::Timeout)) {
+                        let _ = cut.shutdown(std::net::Shutdown::Both);
+                    }
+                });
+                let mut slot = Unproven { inner: me.clone(), ip, watchdog: Some(tx) };
                 let me2 = me.clone();
                 thread::spawn(move || {
-                    if let Err(e) = me2.handle_incoming(tcp) {
+                    if let Err(e) = me2.handle_incoming(tcp, &mut slot) {
                         me2.log(format!("incoming connection: {e}"));
                     }
-                    me2.inflight.fetch_sub(1, Ordering::Relaxed);
                 });
             }
         });
@@ -1353,7 +1437,7 @@ impl Engine {
                     match answer {
                         Ok(_) => {
                             // Already paired: this address is one more route to it (USB cable, VPN).
-                            me.note_peer(&peer_id, "", Some(addr));
+                            me.note_peer(&peer_id, "", Some(addr), true);
                             return me.run_control(tls, peer_id, true);
                         }
                         Err(e) if e == "NOT_TRUSTED" => {
@@ -1362,15 +1446,15 @@ impl Engine {
                             tls = me.dial(addr, Some(&peer_id))?;
                         }
                         Err(_) => {
-                            me.note_peer(&peer_id, "", Some(addr));
+                            me.note_peer(&peer_id, "", Some(addr), true);
                             me.with_peer(&peer_id, |p| p.wait_since = Instant::now().checked_sub(Duration::from_secs(6)));
                             return Ok(());
                         }
                     }
                 }
                 let name = me.hello_out(&mut tls, "pair")?;
-                me.note_peer(&peer_id, &name, Some(addr));
-                me.run_pair(tls, &peer_id, &name, false)
+                me.note_peer(&peer_id, &name, Some(addr), true);
+                me.run_pair(tls, &peer_id, &name, false, None)
             })();
             if let Err(e) = r {
                 me.emit(Event::PairFinished { peer_id: String::new(), name: String::new(), ok: false, code: "CONNECT".into(), message: e });
@@ -1393,14 +1477,13 @@ impl Engine {
         if let Ok(mut p) = self.inner.paused.write() {
             p.remove(peer_id);
         }
+        // Before saving: a peers.json that cannot be written must not leave its transfers running.
+        self.cut(peer_id);
         self.inner.store.update_peers(|list| {
             let before = list.len();
             list.retain(|p| p.id != peer_id);
             list.len() != before
         })?;
-        if let Some(c) = lk(&self.inner.conns).get(peer_id) {
-            let _ = c.sock.shutdown(std::net::Shutdown::Both);
-        }
         self.inner.set_state(peer_id, PeerState::Disconnected, "");
         self.inner.changed(peer_id);
         Ok(())
@@ -1414,6 +1497,14 @@ impl Engine {
         }
         self.inner.set_paused(peer_id, true)?;
         self.inner.with_peer(peer_id, |p| p.resume = false);
+        self.cut(peer_id);
+        self.inner.set_state(peer_id, PeerState::Disconnected, PAUSED);
+        Ok(())
+    }
+
+    /// Closes the control and message connections of a peer and cancels its transfers. Callers drop trust or set
+    /// the pause first, so a transfer starting meanwhile is refused (see `run_data_in`).
+    fn cut(&self, peer_id: &str) {
         lk(&self.inner.msg_queues).remove(peer_id); // its worker ends and closes the message connection
         if let Some(c) = lk(&self.inner.conns).remove(peer_id) {
             let _ = c.sock.shutdown(std::net::Shutdown::Both);
@@ -1422,8 +1513,6 @@ impl Engine {
         for id in active {
             self.cancel_transfer(&id);
         }
-        self.inner.set_state(peer_id, PeerState::Disconnected, PAUSED);
-        Ok(())
     }
 
     /// "Conectar": a paired device the user disconnected (or that went away) is dialed again now.
@@ -1609,6 +1698,49 @@ fn allow_pair_try(tries: &mut HashMap<Option<IpAddr>, (Instant, u32)>, ip: IpAdd
         tries.entry(k).or_insert((now, 0)).1 += 1;
     }
     true
+}
+
+/// Counts one unauthenticated connection from `ip` unless that address, or all of them together, are at their cap.
+fn admit(m: &mut HashMap<IpAddr, usize>, ip: IpAddr) -> bool {
+    if m.get(&ip).is_some_and(|n| *n >= MAX_HANDSHAKES) || m.values().sum::<usize>() >= MAX_HANDSHAKES * 4 {
+        return false;
+    }
+    *m.entry(ip).or_insert(0) += 1;
+    true
+}
+
+fn unadmit(m: &mut HashMap<IpAddr, usize>, ip: IpAddr) {
+    if let Some(n) = m.get_mut(&ip) {
+        *n -= 1;
+        if *n == 0 {
+            m.remove(&ip);
+        }
+    }
+}
+
+#[cfg(test)]
+mod admit_tests {
+    use super::*;
+
+    #[test]
+    fn one_address_cannot_take_every_unauthenticated_slot() {
+        let mut m = HashMap::new();
+        let a: IpAddr = "192.168.1.9".parse().unwrap();
+        for _ in 0..MAX_HANDSHAKES {
+            assert!(admit(&mut m, a));
+        }
+        assert!(!admit(&mut m, a));
+        // Other devices still get in, up to the total.
+        let n = (0..100u8).filter(|i| admit(&mut m, IpAddr::from([10, 0, 0, *i]))).count();
+        assert_eq!(n, MAX_HANDSHAKES * 3);
+        // A slot freed (the connection proved who it is, or was cut) is usable again.
+        unadmit(&mut m, a);
+        assert!(admit(&mut m, a));
+        for _ in 0..MAX_HANDSHAKES {
+            unadmit(&mut m, a);
+        }
+        assert!(!m.contains_key(&a));
+    }
 }
 
 #[cfg(test)]

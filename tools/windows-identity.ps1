@@ -54,7 +54,11 @@ if ($Build) {
     Write-Output "PACKAGE=$msix"
     Write-Output "THUMBPRINT=$($cert.Thumbprint)"
 }
-if ($Trust) { Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null }
+if ($Trust) {
+    $trusting = [Security.Cryptography.X509Certificates.X509Certificate2]::new($cer)
+    Write-Output "Trusting $($trusting.Subject), thumbprint $($trusting.Thumbprint) (compare with the THUMBPRINT of -Build)"
+    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+}
 if ($Untrust) {
     $mine = [Security.Cryptography.X509Certificates.X509Certificate2]::new($cer).Thumbprint
     Remove-Item "Cert:\LocalMachine\TrustedPeople\$mine"

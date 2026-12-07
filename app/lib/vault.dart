@@ -228,7 +228,9 @@ class VaultStore {
       "\$out = [System.Security.Cryptography.ProtectedData]::$api(\$b, \$e, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)",
       "[Console]::Out.Write([Convert]::ToBase64String(\$out))",
     ].join('; ');
-    final process = await Process.start('powershell.exe', [
+    // Full path: a powershell.exe planted next to the app or in the working folder must not get the contents.
+    final process = await Process.start('${Platform.environment['SystemRoot'] ?? r'C:\Windows'}'
+        r'\System32\WindowsPowerShell\v1.0\powershell.exe', [
       '-NoLogo',
       '-NoProfile',
       '-NonInteractive',

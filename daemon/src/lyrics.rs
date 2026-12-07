@@ -1,6 +1,6 @@
 //! Synced lyrics for Alero Island, from LRCLIB (lrclib.net: a free, open lyrics database; no account, no key).
-//! Asked only when the user turns lyrics on, and only for music apps (see [`music_app`]): the song's title, artist
-//! and length are the whole question. Fetched with the system's curl (Windows 10 and later ship `curl.exe`; Linux
+//! Asked only when the user turns lyrics on, for whatever plays (an app, a web player, a video): the song's title,
+//! artist and length are the whole question. Fetched with the system's curl (Windows 10 and later ship `curl.exe`; Linux
 //! already uses curl for covers), so the daemon carries no HTTP stack of its own.
 
 use std::process::{Command, Stdio};
@@ -8,29 +8,36 @@ use std::process::{Command, Stdio};
 /// (time in ms, line). An empty line is a pause in the singing.
 pub type Lines = Vec<(i64, String)>;
 
-/// Apps whose lyrics the island offers: the big music services, nothing else (a video site or a local file player
-/// has no lyrics worth asking for). `app` is the computer's player id or the phone's app name and package.
-pub fn music_app(app: &str) -> bool {
-    let a = app.to_lowercase();
-    a.contains("spotify")
-        || a.contains("tidal")
-        || a.contains("aspiro")
-        || a.contains("deezer")
-        || a.contains("applemusic")
-        || a.contains("apple music")
-        || a.contains("com.apple.android.music")
-        || a.contains("youtube music")
-        || a.contains("youtubemusic")
-        || a.contains("youtube-music")
-        || a.contains("yt music")
-        || a.contains("ytmusic")
-        || a.contains("ytmdesktop")
-        || a.contains("music.youtube")
-        || a.contains("apps.youtube.music")
-}
-
 /// The song's synced lyrics. Some(empty) for an instrumental; None when there are none (or no network).
 pub fn fetch(title: &str, artist: &str, duration_ms: i64) -> Option<Lines> {
+    candidates(title, artist).into_iter().find_map(|(t, a)| fetch_one(&t, &a, duration_ms))
+}
+
+/// A video names the song its own way ("Band - Song (Official Video) [4K]", channel "Band - Topic" or "BandVEVO"):
+/// the (title, artist) pairs to ask for, as given first, then cleaned, then split at the title's " - ".
+fn candidates(title: &str, artist: &str) -> Vec<(String, String)> {
+    let mut clean = String::new();
+    let mut depth = 0;
+    for c in title.chars() {
+        match c {
+            '(' | '[' | '【' => depth += 1,
+            ')' | ']' | '】' => depth = (depth - 1).max(0),
+            _ if depth == 0 => clean.push(c),
+            _ => {}
+        }
+    }
+    let clean = clean.split(" | ").next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let channel = artist.trim().trim_end_matches(" - Topic").trim_end_matches("VEVO").trim();
+    let mut out = vec![(title.trim().to_string(), artist.trim().to_string()), (clean.clone(), channel.to_string())];
+    if let Some((band, song)) = clean.split_once(" - ") {
+        out.push((song.trim().to_string(), band.trim().to_string()));
+    }
+    out.dedup();
+    out.retain(|(t, _)| !t.is_empty());
+    out
+}
+
+fn fetch_one(title: &str, artist: &str, duration_ms: i64) -> Option<Lines> {
     if title.trim().is_empty() {
         return None;
     }
@@ -125,7 +132,7 @@ fn enc(s: &str) -> String {
 
 /// GET `url` with curl; the body on a 2xx answer.
 fn get(url: &str) -> Option<String> {
-    let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    let mut cmd = Command::new(if cfg!(windows) { crate::sys::system_program(r"System32\curl.exe") } else { "curl".into() });
     cmd.args(["-sfL", "--max-time", "8", "--max-filesize", "400000", "-A", "Alero (https://github.com/k0op4/Alero)", "--", url])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
@@ -150,13 +157,14 @@ mod tests {
     }
 
     #[test]
-    fn only_music_services_get_lyrics() {
-        for a in ["Spotify.exe", "Spotify", "com.spotify.music", "YouTube Music", "com.google.android.apps.youtube.music", "TIDAL", "com.aspiro.tidal", "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "deezer.android.app"] {
-            assert!(music_app(a), "{a}");
-        }
-        for a in ["YouTube", "com.google.android.youtube", "Chrome", "VLC media player", "org.videolan.vlc", "Firefox"] {
-            assert!(!music_app(a), "{a}");
-        }
+    fn video_titles_are_asked_as_songs() {
+        assert_eq!(candidates("Song", "Band"), vec![("Song".into(), "Band".into())]);
+        assert_eq!(candidates("Band - Song (Official Video) [4K]", "BandVEVO"), vec![
+            ("Band - Song (Official Video) [4K]".to_string(), "BandVEVO".to_string()),
+            ("Band - Song".into(), "Band".into()),
+            ("Song".into(), "Band".into()),
+        ]);
+        assert_eq!(candidates("Song | Live session", "Band - Topic")[1], ("Song".to_string(), "Band".to_string()));
     }
 
     #[test]

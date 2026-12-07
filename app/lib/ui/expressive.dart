@@ -66,9 +66,12 @@ class Spring extends Curve {
   }
 }
 
-/// How much longer every app animation runs than its base value. Computer 1x. Phone 1.25x: 1x read as rushed
-/// there and 1.45x as sluggish under the finger. Kept as one knob so every spatial duration retunes in one place.
-double get motionScale => isPhone ? 1.25 : 1.0;
+/// How much longer every app animation runs than its base value. Computer 0.6x: frames cost 1-5 ms there, so the
+/// only thing left to feel slow is how long a page or a card takes to arrive (1x read as sluggish, measured:
+/// ~700 ms per page change). Phone 1.25x: 1x read as rushed there and 1.45x as sluggish under the finger. A
+/// low-end phone 1x: on it a longer run only shows more dropped frames. One knob, so every spatial duration
+/// retunes in one place.
+double get motionScale => isPhone ? (lowEnd ? 1.0 : 1.25) : 0.6;
 
 /// True when decorative animations should not play: only when the system asks for reduced motion, so every
 /// machine and every page moves the same way (a core-count guess made the same app animate on some PCs only).
@@ -182,7 +185,8 @@ Future<T?> showAleroDialog<T>({
           end: 1,
         ).chain(CurveTween(curve: Spring.spatial)),
       ),
-      child: child,
+      // Drawn once and moved: the content is not painted again at every step of the scale.
+      child: RepaintBoundary(child: child),
     ),
   ),
 );
@@ -576,7 +580,9 @@ class PhoneMockup extends StatefulWidget {
     this.wallpaper,
     this.width = 96,
     this.online = true,
+    this.body,
   });
+  final PhoneBody? body;
   final PeerInfo? info;
   final Uint8List? wallpaper;
   final double width;
@@ -646,14 +652,19 @@ class _PhoneMockupState extends State<PhoneMockup> {
   Widget build(BuildContext context) {
     final info = widget.info;
     final s = info?.screen;
-    final dimensions = info?.j['screen'] as Map?;
-    final bodyW = (dimensions?['bodyWidthMm'] as num?)?.toDouble();
-    final bodyH = (dimensions?['bodyHeightMm'] as num?)?.toDouble();
-    final ratio = bodyW != null && bodyH != null
-        ? bodyH / bodyW
+    final body = widget.body;
+    final ratio = body != null
+        ? body.h / body.w
         : s == null
         ? 20 / 9
         : s.h / s.w;
+    // Real bezels (as a share of the body) when both the body and the panel are measured.
+    Offset? bezel;
+    if (body != null && s?.wmm != null && s?.hmm != null) {
+      final x = (body.w - s!.wmm!) / 2 / body.w;
+      final y = (body.h - s.hmm!) / 2 / body.h;
+      if (x > 0 && y > 0 && x < .12 && y < .12) bezel = Offset(x, y);
+    }
     return Semantics(
       image: true,
       label: [
@@ -672,6 +683,7 @@ class _PhoneMockupState extends State<PhoneMockup> {
               widget.online,
               info?.wallpaperColors ?? const [],
               _img,
+              bezel,
             ),
           ),
         ),
@@ -681,7 +693,8 @@ class _PhoneMockupState extends State<PhoneMockup> {
 }
 
 class _Phone extends CustomPainter {
-  _Phone(this.s, this.c, this.online, this.colors, this.image);
+  _Phone(this.s, this.c, this.online, this.colors, this.image, this.bezels);
+  final Offset? bezels;
   final ScreenShape? s;
   final ColorScheme c;
   final bool online;
@@ -690,9 +703,15 @@ class _Phone extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bezel = size.width * 0.035;
+    final bezel = size.width * (bezels?.dx ?? 0.035);
+    final bezelY = bezels == null ? bezel : size.height * bezels!.dy;
     final body = Offset.zero & size;
-    final screen = body.deflate(bezel);
+    final screen = Rect.fromLTRB(
+      bezel,
+      bezelY,
+      size.width - bezel,
+      size.height - bezelY,
+    );
     final k = s == null ? 1.0 : screen.width / s!.w;
     final screenR = s != null && s!.radius > 0
         ? s!.radius * k
@@ -761,7 +780,14 @@ class _Phone extends CustomPainter {
         cut.$3 * k,
         cut.$4 * k,
       );
-      if ((r.width - r.height).abs() < r.height * 0.4) {
+      if (cut.$2 <= 0 && r.width > r.height * 1.4) {
+        // A notch (waterdrop or bar) hangs from the top edge: only its lower corners are round.
+        final round = Radius.circular(math.min(r.height * 0.9, r.width / 2));
+        canvas.drawRRect(
+          RRect.fromRectAndCorners(r, bottomLeft: round, bottomRight: round),
+          cam,
+        );
+      } else if ((r.width - r.height).abs() < r.height * 0.4) {
         canvas.drawCircle(r.center, r.shortestSide * 0.42, cam);
       } else {
         canvas.drawRRect(
@@ -798,6 +824,7 @@ class _Phone extends CustomPainter {
       o.c != c ||
       o.online != online ||
       o.image != image ||
+      o.bezels != bezels ||
       !listEquals(o.colors, colors);
 }
 

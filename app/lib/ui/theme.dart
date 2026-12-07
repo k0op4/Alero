@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +8,26 @@ import 'expressive.dart';
 
 /// Phone layout switch; tests set it to render the Android UI on a computer.
 bool isPhone = Platform.isAndroid;
+
+/// A phone with little memory (the 2 GB class, like a ZTE Blade A5): it gets one layer instead of two in page
+/// changes and shorter motion, so it moves as smoothly as a fast phone instead of dropping frames.
+bool lowEnd = Platform.isAndroid && lowMemory(_meminfo());
+
+String _meminfo() {
+  try {
+    return File('/proc/meminfo').readAsStringSync();
+  } catch (_) {
+    return '';
+  }
+}
+
+/// True below 3 GB of RAM (`MemTotal` in /proc/meminfo, in kB). Unknown means a normal phone.
+bool lowMemory(String meminfo) {
+  final kb = int.tryParse(
+    RegExp(r'MemTotal:\s+(\d+)').firstMatch(meminfo)?.group(1) ?? '',
+  );
+  return kb != null && kb < 3 * 1024 * 1024;
+}
 
 /// Neutral graphite surfaces with the user's system accent on actions and status.
 /// Text/background pairs are verified in light, dark and AMOLED modes.

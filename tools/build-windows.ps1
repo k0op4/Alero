@@ -55,9 +55,8 @@ try {
     Push-Location $root
     try {
         & (Join-Path $PSScriptRoot 'sync-licenses.ps1')
-        if (!(Test-Path -LiteralPath (Join-Path $root 'third_party\scrcpy\scrcpy.exe'))) {
-            & (Join-Path $PSScriptRoot 'fetch-scrcpy.ps1')
-        }
+        # Always: an existing third_party\scrcpy is not verified, so replace it with the hash-checked release.
+        & (Join-Path $PSScriptRoot 'fetch-scrcpy.ps1')
         Invoke-Checked 'cargo' @('build','--release','--locked','-p','pb-daemon','-p','pb-cli')
         Push-Location (Join-Path $root 'app')
         try {

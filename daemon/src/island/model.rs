@@ -153,6 +153,8 @@ pub struct Media {
     pub pkg: String,
     /// The PC media worker verified this source, including the browser when applicable.
     pub approved_source: bool,
+    /// The website that plays it, when a browser does ("YouTube"); empty for apps.
+    pub site: String,
     pub playing: bool,
     pub position_ms: i64,
     pub duration_ms: i64,
@@ -165,7 +167,7 @@ pub struct Media {
 
 impl Media {
     pub fn island_allowed(&self) -> bool {
-        !self.is_empty() && (self.approved_source || super::media::native_allowed(if self.pkg.is_empty() { &self.app } else { &self.pkg }))
+        !self.is_empty() && (self.approved_source || super::media::phone_allowed(if self.pkg.is_empty() { &self.app } else { &self.pkg }, &self.title))
     }
 
     /// Position now, extrapolated from the last report while it plays (reports come only on change: no cap on its age).
@@ -590,6 +592,7 @@ impl Model {
                     app: s(b, "app"),
                     pkg: pkg.clone(),
                     approved_source: false,
+                    site: String::new(),
                     playing: b["playing"].as_bool().unwrap_or(false),
                     position_ms: b["position"].as_i64().unwrap_or(0),
                     duration_ms: b["duration"].as_i64().unwrap_or(0),

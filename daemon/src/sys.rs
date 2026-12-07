@@ -34,6 +34,14 @@ pub fn stream_pointer(native: i32, hot_x: i32, hot_y: i32) -> (i32, i32, i32) {
     (px, (hot_x as f64 * k).round() as i32, (hot_y as f64 * k).round() as i32)
 }
 
+/// A program that ships with Windows, by full path: a bare name is looked up next to our executable first.
+pub fn system_program(rel: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(rel)
+}
+
+/// Windows PowerShell, under `SystemRoot`.
+pub const POWERSHELL: &str = r"System32\WindowsPowerShell\v1.0\powershell.exe";
+
 #[cfg(windows)]
 pub use win::*;
 #[cfg(target_os = "linux")]
@@ -293,7 +301,7 @@ mod win {
                 "lock" => LockWorkStation().is_ok(),
                 "sleep" => SetSuspendState(false, false, false),
                 // Same as Start > Shut down: apps get the usual close messages. CREATE_NO_WINDOW hides the console.
-                "shutdown" => std::process::Command::new("shutdown.exe").args(["/s", "/t", "0"]).creation_flags(0x08000000).status().is_ok_and(|s| s.success()),
+                "shutdown" => std::process::Command::new(super::system_program(r"System32\shutdown.exe")).args(["/s", "/t", "0"]).creation_flags(0x08000000).status().is_ok_and(|s| s.success()),
                 _ => false,
             }
         }
@@ -508,12 +516,14 @@ mod win {
                 let _ = s.RemoveMediaPropertiesChanged(a);
                 let _ = s.RemovePlaybackInfoChanged(b);
             }
-            if let Ok(s) = w.mgr.GetCurrentSession() {
+            if let Some(s) = pick_session(&w.mgr) {
                 let a = s.MediaPropertiesChanged(&TypedEventHandler::new(|_, _| {
                     media_bump();
                     Ok(())
                 })).unwrap_or_default();
                 let b = s.PlaybackInfoChanged(&TypedEventHandler::new(|_, _| {
+                    // A pause can hand the island to another session that plays: choose again on the next read.
+                    MEDIA_RESUB.store(true, Ordering::Relaxed);
                     media_bump();
                     Ok(())
                 })).unwrap_or_default();
@@ -521,6 +531,22 @@ mod win {
             }
         }
         Some(w.mgr.clone())
+    }
+
+    /// The session to show and drive: the system's current one while it plays something to listen to; otherwise one
+    /// that does, so a voice note or a paused player in front does not hide the music playing behind it.
+    fn pick_session(mgr: &GlobalSystemMediaTransportControlsSessionManager) -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
+        let playing = |s: &windows::Media::Control::GlobalSystemMediaTransportControlsSession| {
+            s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).is_ok_and(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        };
+        let listenable = |s: &windows::Media::Control::GlobalSystemMediaTransportControlsSession| {
+            s.SourceAppUserModelId().is_ok_and(|id| crate::island::media::native_allowed(&id.to_string()))
+        };
+        let current = mgr.GetCurrentSession().ok();
+        if current.as_ref().is_some_and(|s| playing(s) && listenable(s)) {
+            return current;
+        }
+        mgr.GetSessions().ok().and_then(|list| list.into_iter().find(|s| playing(s) && listenable(s))).or(current)
     }
 
     /// A number that changes whenever the system's player reports a change (song, play/pause, another app). None
@@ -545,7 +571,7 @@ mod win {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let mgr = media_manager()?;
-        let s = mgr.GetCurrentSession().ok()?;
+        let s = pick_session(&mgr)?;
         let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let playback = s.GetPlaybackInfo().ok()?;
         let playing = playback.PlaybackStatus().ok()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
@@ -589,7 +615,7 @@ mod win {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let Some(mgr) = media_manager() else { return false };
-        let Ok(s) = mgr.GetCurrentSession() else { return false };
+        let Some(s) = pick_session(&mgr) else { return false };
         let op = match action {
             "toggle" => s.TryTogglePlayPauseAsync(),
             "next" => s.TrySkipNextAsync(),
@@ -603,7 +629,7 @@ mod win {
     /// Moves the current media session to `ms` (the island's progress bar).
     pub fn media_seek(ms: i64) -> bool {
         let Some(mgr) = media_manager() else { return false };
-        let Ok(s) = mgr.GetCurrentSession() else { return false };
+        let Some(s) = pick_session(&mgr) else { return false };
         s.TryChangePlaybackPositionAsync(ms.max(0) * 10_000).ok().and_then(|a| a.join().ok()).unwrap_or(false)
     }
 
@@ -782,11 +808,17 @@ mod win {
     pub(crate) fn cover(limit: u64) -> Option<Vec<u8>> {
         use windows::core::Interface;
         let mgr = media_manager()?;
-        let props = mgr.GetCurrentSession().ok()?.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        let props = pick_session(&mgr)?.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
         let size = stream.Size().ok().filter(|&n| n > 0)?;
         if size <= limit {
-            return read_stream(&stream.cast().ok()?, size as u32);
+            let raw = read_stream(&stream.cast().ok()?, size as u32)?;
+            // A JPEG goes as is. Browsers hand over PNGs (some with a palette), BMPs or WebPs, which the island and
+            // the phone may not read: those are re-encoded below.
+            if raw.starts_with(&[0xFF, 0xD8]) {
+                return Some(raw);
+            }
+            stream.Seek(0).ok()?;
         }
         shrink_cover(&stream.cast().ok()?, 400)
     }
@@ -884,7 +916,7 @@ try {
 }
 @{manufacturer=$bios.SystemManufacturer; model=$bios.SystemFamily; product=$bios.SystemProductName; stockJpeg=$jpeg} | ConvertTo-Json -Compress
 "#;
-        if let Ok(out) = std::process::Command::new("powershell.exe")
+        if let Ok(out) = std::process::Command::new(system_program(POWERSHELL))
             .args(["-NoProfile", "-NonInteractive", "-Command", script]).creation_flags(0x08000000).output() {
             if let Ok(value) = serde_json::from_slice(&out.stdout) { return value; }
         }

@@ -67,6 +67,23 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $keyFile -ErrorAction SilentlyContinue
           }
+      # The cargokit runner resolves without a lockfile, next to the signing key: everything it took must be the
+      # version in build_tool/pubspec.lock (a new transitive dependency needs a pin in build_tool/pubspec.yaml).
+      - name: Check the packages the signing step ran
+        shell: pwsh
+        run: |
+          function Read-Lock($path) {
+            $versions = @{}
+            foreach ($line in Get-Content -LiteralPath $path) {
+              if ($line -match '^  (\S+):$') { $name = $Matches[1] }
+              elseif ($line -match '^    version: "(.+)"$') { $versions[$name] = $Matches[1] }
+            }
+            $versions
+          }
+          $pinned = Read-Lock app/rust_builder/cargokit/build_tool/pubspec.lock
+          $used = Read-Lock app/build/pb_bridge/build/build_tool/pubspec.lock
+          $drift = $used.Keys | Where-Object { $_ -ne 'build_tool' -and $used[$_] -ne $pinned[$_] }
+          if ($used.Count -lt 2 -or $drift) { throw "cargokit resolved packages outside its lockfile: $drift" }
       - name: Verify signed release APK
         shell: pwsh
         run: |
@@ -85,7 +102,8 @@ jobs:
       # En self-hosted Inno Setup ya está instalado (el runner no es admin y no puede usar choco).
       - name: Install packaging tools
         if: runner.environment != 'self-hosted'
-        run: choco install innosetup --yes --no-progress
+        # Pinned: --allow-downgrade keeps it working if the runner image ships a newer one.
+        run: choco install innosetup --version=6.7.1 --allow-downgrade --yes --no-progress
       - name: Windows package
         shell: pwsh
         run: |

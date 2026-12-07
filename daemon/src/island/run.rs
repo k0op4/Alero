@@ -79,7 +79,8 @@ pub trait Host {
 pub enum Msg {
     Event(Event),
     /// The computer's player, with its cover decoded on the media thread. None: nothing is playing.
-    Media(Option<(crate::sys::Media, Option<Image>, Option<Image>)>),
+    /// The player, its cover, its app's icon and the website that plays it ("" for apps).
+    Media(Option<(crate::sys::Media, Option<Image>, Option<Image>, String)>),
     /// A phone's state over adb (peer id); None: no adb for it now.
     Adb(String, Option<super::adb::Radios>),
     /// A song's synced lyrics (its key; None when there are none).
@@ -207,10 +208,13 @@ fn spawn_media(tx: Sender<Msg>, wants: Arc<AtomicBool>) -> std::thread::Thread {
                 seen_gen = gen;
                 asked = Instant::now();
                 let state = crate::sys::media_state();
-                let msg = match state {
-                    Some(m) if !(m.title.is_empty() && m.artist.is_empty()) && super::media::approved_pc(&m) => {
+                let site = state.as_ref().filter(|m| !(m.title.is_empty() && m.artist.is_empty())).and_then(super::media::approved_pc);
+                let msg = match (state, site) {
+                    (Some(m), Some(site)) => {
                         let key = format!("{}\u{1}{}\u{1}{}", m.app, m.title, m.artist);
-                        if key != last {
+                        // Browsers and web apps hand over the title first and the cover a moment later: while it is
+                        // missing, ask again on every read (they come on the player's own change events).
+                        if key != last || art.is_none() {
                             last = key;
                             art = crate::sys::media_art();
                             // Decoding a large cover must never stall an opening animation.
@@ -220,7 +224,7 @@ fn spawn_media(tx: Sender<Msg>, wants: Arc<AtomicBool>) -> std::thread::Thread {
                             let img = crate::sys::app_icon(&m.app).and_then(|(w, h, px)| Image::from_rgba(w, h, px));
                             icon = (m.app.clone(), img);
                         }
-                        Some((m, cover.clone(), icon.1.clone()))
+                        Some((m, cover.clone(), icon.1.clone(), site))
                     }
                     _ => {
                         last.clear();
@@ -229,7 +233,7 @@ fn spawn_media(tx: Sender<Msg>, wants: Arc<AtomicBool>) -> std::thread::Thread {
                         None
                     }
                 };
-                let now = msg.as_ref().map(|(m, _, _)| Sent::of(m, art.as_deref()));
+                let now = msg.as_ref().map(|(m, _, _, _)| Sent::of(m, art.as_deref()));
                 if sent.as_ref().is_none_or(|s| !Sent::same(s, &now)) {
                     if tx.send(Msg::Media(msg)).is_err() {
                         return;
@@ -485,8 +489,9 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                 Msg::Stats(s) => island.set_stats(s),
                 Msg::WinNotifs(list) => island.set_win_notifs(list),
                 Msg::Media(m) => {
-                    island.model.pc_media = m.map(|(m, art, icon)| Media {
+                    island.model.pc_media = m.map(|(m, art, icon, site)| Media {
                         icon,
+                        site,
                         title: m.title,
                         artist: m.artist,
                         pkg: String::new(),
@@ -758,6 +763,10 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                         let _ = std::thread::Builder::new().name("island-pcshot".into()).spawn(move || {
                             // Let the island fold away first, or it is in the picture.
                             std::thread::sleep(Duration::from_millis(1100));
+                            // Windows: its own snip-and-crop overlay, like Win + Shift + S. Elsewhere (or without it) a full capture.
+                            if super::winctl::open_snip() {
+                                return;
+                            }
                             let dir = super::pc::downloads_dir().map(|d| d.join("Alero"));
                             let _ = tx.send(match dir.and_then(|d| super::pc::screenshot(&d)) {
                                 Some(name) => Msg::Note(true, crate::lang::t("Captura guardada", "Screenshot saved").into(), name),

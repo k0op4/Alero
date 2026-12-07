@@ -148,7 +148,18 @@ class HomeScreen extends StatelessWidget {
         ? _StatusPanel(info, online: online)
         : null;
     // The device card carries its state too: one tile for who it is, what it has and what you can do.
-    final hero = _Hero(main, info, hub, go: go, status: status);
+    // Its layout is the costliest of Inicio (a row measured twice to line up with the picture): built again only
+    // when what it shows changes, not at every progress tick or history change.
+    final hero = _Select(
+      hub,
+      () => (
+        hub.peers.where((p) => p.id == id).firstOrNull,
+        hub.info[id],
+        hub.look[id],
+        hub.wallpaper[id],
+      ),
+      () => _Hero(main, info, hub, go: go, status: status),
+    );
     final scale = TileScale.forSize(hub.tileSize.value);
     // Bigger tiles need more room before Home splits into two columns.
     final wide = MediaQuery.sizeOf(context).width >= 1180 * scale;
@@ -477,6 +488,7 @@ class _Hero extends StatelessWidget {
             wallpaper: hub.wallpaper[p.id],
             width: 84,
             online: online,
+            body: hub.look[p.id]?.body,
           )
         : LaptopMockup(info: info, wallpaper: hub.wallpaper[p.id], width: 104);
 
@@ -609,6 +621,16 @@ class _Hero extends StatelessWidget {
                                   property(
                                     FluentIcons.phone_24_regular,
                                     info!.model,
+                                  ),
+                                if (phone && info?.screen?.inches != null)
+                                  property(
+                                    FluentIcons.ratio_one_to_one_24_regular,
+                                    '${info!.screen!.inches} · ${info!.screen!.w} × ${info!.screen!.h}',
+                                  ),
+                                if (phone && hub.look[p.id]?.body != null)
+                                  property(
+                                    FluentIcons.ruler_24_regular,
+                                    hub.look[p.id]!.body!.label,
                                   ),
                                 if ((info?.osLabel ?? '').isNotEmpty)
                                   property(

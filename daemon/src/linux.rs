@@ -35,6 +35,25 @@ pub fn which(cmd: &str) -> Option<PathBuf> {
         .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
+fn private_base(runtime: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    set(runtime).or_else(|| set(home).map(|h| h.join(".cache/alero")))
+}
+
+/// Where short-lived private files go: the session's runtime folder, else a 0700 folder in the home. Never the
+/// shared /tmp, where another user could read them or plant links under the names we use.
+pub fn private_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    let fallback = runtime.as_ref().is_none_or(|v| v.is_empty());
+    let dir = private_base(runtime, std::env::var_os("HOME"))?;
+    if fallback {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+    }
+    Some(dir)
+}
+
 /// Notification bodies accept a small HTML subset: escape what the phone sent.
 fn esc(s: &str) -> String {
     s.chars()
@@ -61,7 +80,7 @@ fn icon_uri(pkg: &str, b64: &str) -> String {
         return String::new();
     }
     let Ok(png) = base64::engine::general_purpose::STANDARD.decode(b64) else { return String::new() };
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let Some(base) = private_dir() else { return String::new() };
     let dir = base.join("alero-icons");
     let path = dir.join(format!("{name}.png"));
     if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, png)).is_err() {
@@ -87,7 +106,7 @@ pub enum Button {
 pub fn runs_code(path: &Path) -> bool {
     const RISKY: &[&str] = &[
         "sh", "bash", "zsh", "fish", "ksh", "csh", "run", "bin", "out", "appimage", "desktop", "deb", "rpm", "snap",
-        "flatpakref", "flatpakrepo", "py", "pyw", "pl", "rb", "php", "jar", "jnlp", "so", "service", "timer", "command",
+        "flatpak", "flatpakref", "flatpakrepo", "py", "pyw", "pyz", "pyzw", "pl", "rb", "php", "jar", "jnlp", "so", "service", "timer", "command",
         // Windows programs and scripts (Wine or a cross-platform file manager would run them) and active content.
         "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "js", "lnk", "url", "reg", "dll", "hta", "docm", "xlsm",
         "pptm", "iso", "img",
@@ -334,6 +353,10 @@ mod tests {
         assert_eq!(file_uri(Path::new("/home/nicolás/Descargas/Alero/a b#1.pdf")), "file:///home/nicol%C3%A1s/Descargas/Alero/a%20b%231.pdf");
         assert!(runs_code(Path::new("setup.SH")) && runs_code(Path::new("/x/a.AppImage")) && runs_code(Path::new("x.desktop")));
         assert!(runs_code(Path::new(".sh")) && runs_code(Path::new("q.deb")) && runs_code(Path::new("a.exe")));
+        assert!(runs_code(Path::new("a.flatpak")) && runs_code(Path::new("a.pyz")) && runs_code(Path::new("a.pyzw")));
+        assert_eq!(private_base(Some("/run/user/1".into()), Some("/home/a".into())), Some(PathBuf::from("/run/user/1")));
+        assert_eq!(private_base(None, Some("/home/a".into())), Some(PathBuf::from("/home/a/.cache/alero")));
+        assert_eq!(private_base(None, None), None);
         assert!(!runs_code(Path::new("foto.jpg")) && !runs_code(Path::new("doc.pdf")) && !runs_code(Path::new("sin_extension")));
     }
 

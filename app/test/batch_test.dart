@@ -463,4 +463,72 @@ void main() {
     expect(find.text('Finalizado'), findsOneWidget);
     expect(find.text('f0.bin'), findsOneWidget);
   });
+
+  for (final ok in [true, false]) {
+    testWidgets(ok ? 'a file received closes by itself after 5 s' : 'a failed receipt stays open', (t) async {
+      final hub = SendHub();
+      late BuildContext ctx;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(
+            Colors.blue,
+            DynamicSchemeVariant.tonalSpot,
+            Brightness.light,
+          ),
+          home: Builder(
+            builder: (c) {
+              ctx = c;
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+      hub.onBatch = (b) => unawaited(showTransfer(ctx, hub, ValueNotifier([b])));
+      hub.started('r0', incoming: true);
+      await t.pump(const Duration(milliseconds: 400));
+      hub.over('r0', ok: ok);
+      for (var i = 0; i < 5; i++) {
+        await t.pump(const Duration(milliseconds: 400));
+      }
+      expect(find.byType(AlertDialog), findsOneWidget, reason: 'still readable right after the end');
+      await t.pump(const Duration(seconds: 4));
+      for (var i = 0; i < 6; i++) {
+        await t.pump(const Duration(milliseconds: 250)); // the closing animation
+      }
+      expect(find.byType(AlertDialog), ok ? findsNothing : findsOneWidget);
+    });
+  }
+
+  testWidgets('a request for a file is good for ten minutes', (t) async {
+    final hub = SendHub();
+    final opened = <Batch>[];
+    hub.onBatch = opened.add;
+    hub.clock = () => DateTime.now().subtract(const Duration(minutes: 11));
+    hub.expectFromPhone('p', 'd0.bin');
+    hub.clock = DateTime.now;
+    hub.started('d0', incoming: true);
+    expect(opened.single.quiet, isFalse); // like a file nobody asked for
+    hub.over('d0');
+    await t.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('only the computer asked answers for a screenshot', (t) async {
+    final hub = SendHub()..shotWanted = 'p';
+    void shot(String id, String peer) => hub.onEvent(
+      pb.Event.transferStarted(
+        id: id,
+        peerId: peer,
+        peerName: peer,
+        name: 'Captura-PC-1.jpg',
+        size: BigInt.one,
+        incoming: true,
+      ),
+    );
+    shot('x', 'q');
+    shot('y', 'p');
+    expect(hub.active.map((x) => x.quiet), [false, true]);
+    hub.over('x');
+    hub.over('y');
+    await t.pump(const Duration(seconds: 2));
+  });
 }

@@ -14,7 +14,9 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -89,9 +91,10 @@ fn proto<T>(msg: &str) -> Result<T, TransferError> {
 /// Rejects names that could escape the destination or break on Windows (Protocol.md §8).
 /// shortcut: no Unicode normalization, add the `unicode-normalization` crate before 1.0.
 pub fn safe_name(name: &str) -> Result<(), TransferError> {
-    const RESERVED: [&str; 22] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
-        "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    const RESERVED: [&str; 30] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹",
+        "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+        "CONIN$", "CONOUT$",
     ];
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     let bad = name.is_empty()
@@ -278,24 +281,63 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .unwrap()
 }
 
-pub fn receive_file<S: Read + Write>(s: &mut S, dest_dir: &Path) -> Result<(Report, PathBuf), TransferError> {
-    receive_file_ex(s, dest_dir, &mut |_, _, _| Ok(()), &AtomicBool::new(false), &mut |_, _| {})
+/// `.part` files being written right now (lowercased: Windows names ignore case). Also held while a finished file
+/// gets its final name, so two receives never pick the same one.
+static PARTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn parts() -> MutexGuard<'static, BTreeSet<String>> {
+    PARTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `decide(id, name, size)` may refuse the offer with a reason. `.part` files are removed on cancel.
+/// One receive's exclusive claim on its `.part` path; released on drop.
+struct PartLease(PathBuf);
+
+impl Drop for PartLease {
+    fn drop(&mut self) {
+        parts().remove(&self.0.to_string_lossy().to_lowercase());
+    }
+}
+
+/// `<file>.<tag>.part`, or `<file>.<tag>.<n>.part` while another receive writes that one: a partial is never shared,
+/// so nobody else can truncate or rewrite it under a running transfer. The name is cut to fit 255 bytes.
+fn lease_part(dir: &Path, file: &str, tag: &str) -> PartLease {
+    let mut held = parts();
+    let tag = if tag.is_empty() { String::new() } else { format!(".{tag}") };
+    (0..)
+        .find_map(|n| {
+            let suffix = if n == 0 { format!("{tag}.part") } else { format!("{tag}.{n}.part") };
+            let mut cut = 255usize.saturating_sub(suffix.len()).min(file.len());
+            while !file.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let p = dir.join(format!("{}{suffix}", &file[..cut]));
+            // Lazily: a lease built and dropped on a busy path would free the other receive's claim.
+            held.insert(p.to_string_lossy().to_lowercase()).then(|| PartLease(p))
+        })
+        .unwrap()
+}
+
+pub fn receive_file<S: Read + Write>(s: &mut S, dest_dir: &Path) -> Result<(Report, PathBuf), TransferError> {
+    receive_file_ex(s, dest_dir, "", &mut |_, _, _| Ok(()), &AtomicBool::new(false), &mut |_, _| {})
+}
+
+/// `decide(id, name, size)` may refuse the offer with a reason. `part_tag` names the sender in its `.part` (resume
+/// only finds what the same sender left). `.part` files are removed on cancel.
 pub fn receive_file_ex<S: Read + Write>(
     s: &mut S,
     dest_dir: &Path,
+    part_tag: &str,
     decide: &mut dyn FnMut(&str, &str, u64) -> Result<(), String>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(Report, PathBuf), TransferError> {
-    let mut part_path = None;
-    let r = receive_inner(s, dest_dir, decide, cancel, progress, &mut part_path);
+    let mut part = None;
+    let r = receive_inner(s, dest_dir, part_tag, decide, cancel, progress, &mut part);
     match r {
         Err(_) if cancel.load(Ordering::Relaxed) => {
-            if let Some(p) = part_path {
-                let _ = std::fs::remove_file(p);
+            // Still leased while it is deleted: nobody else can have opened this path.
+            if let Some(p) = &part {
+                let _ = std::fs::remove_file(&p.0);
             }
             Err(TransferError::Cancelled)
         }
@@ -306,10 +348,11 @@ pub fn receive_file_ex<S: Read + Write>(
 fn receive_inner<S: Read + Write>(
     s: &mut S,
     dest_dir: &Path,
+    part_tag: &str,
     decide: &mut dyn FnMut(&str, &str, u64) -> Result<(), String>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
-    part_out: &mut Option<PathBuf>,
+    part_out: &mut Option<PartLease>,
 ) -> Result<(Report, PathBuf), TransferError> {
     let offer = read_frame(s)?;
     let o = field(&offer, "pb.transfer.offer")?;
@@ -330,8 +373,7 @@ fn receive_inner<S: Read + Write>(
     let (sub, file) = name.rsplit_once('/').unwrap_or(("", name.as_str()));
     let dest_dir = &dest_dir.join(sub);
     std::fs::create_dir_all(dest_dir)?;
-    let part_path = dest_dir.join(format!("{file}.part"));
-    *part_out = Some(part_path.clone());
+    let part_path = part_out.insert(lease_part(dest_dir, file, part_tag)).0.clone();
     let mut part = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&part_path)?;
     let blocks = (part.metadata()?.len() / bs as u64).min(size / bs as u64);
     let prefix = hash_prefix(&mut part, blocks, bs)?;
@@ -395,8 +437,12 @@ fn receive_inner<S: Read + Write>(
     }
     part.sync_all()?;
     drop(part);
-    let final_path = unique_path(dest_dir, file);
-    std::fs::rename(&part_path, &final_path)?;
+    let final_path = {
+        let _g = parts(); // two receives finishing together must not both pick the same free name
+        let p = unique_path(dest_dir, file);
+        std::fs::rename(&part_path, &p)?;
+        p
+    };
     mark_from_elsewhere(&final_path);
     Ok((Report { name, size, resumed_from_block: from, bytes: written - from * bs as u64 }, final_path))
 }
@@ -412,6 +458,75 @@ mod tests {
             assert!(safe_rel(bad).is_err(), "{bad}");
         }
         assert!(safe_rel(&vec!["a"; 17].join("/")).is_err());
+        for bad in ["com¹", "LPT³.txt", "conin$", "CONOUT$.log"] {
+            assert!(safe_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_partial_is_never_shared_and_always_fits() {
+        let dir = Path::new("d");
+        let a = lease_part(dir, "x.bin", "peer1");
+        let b = lease_part(dir, "X.BIN", "peer1"); // same file on Windows
+        assert_eq!(a.0, dir.join("x.bin.peer1.part"));
+        assert_eq!(b.0, dir.join("X.BIN.peer1.1.part"));
+        assert_eq!(lease_part(dir, "x.bin", "peer2").0, dir.join("x.bin.peer2.part"));
+        drop(a);
+        assert_eq!(lease_part(dir, "x.bin", "peer1").0, dir.join("x.bin.peer1.part")); // free again
+        let long = "é".repeat(127) + ".b"; // 256 bytes would not fit with any suffix
+        let p = lease_part(dir, &long, "0123456789abcdef").0.clone();
+        assert!(p.file_name().unwrap().len() <= 255 && p.to_string_lossy().ends_with(".0123456789abcdef.part"));
+    }
+
+    /// Two transfers of the same name at once, the second answering fromBlock=0: the first file stays intact.
+    #[test]
+    fn concurrent_same_name_receives_do_not_corrupt_each_other() {
+        let dir = std::env::temp_dir().join(format!("alero-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bs = MIN_BLOCK as usize;
+        let (c_data, b_data) = (vec![b'C'; bs * 2], vec![b'B'; bs * 2]);
+        let b_src = dir.join("b.bin");
+        std::fs::write(&b_src, &b_data).unwrap();
+        let out = dir.join("out");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let o = out.clone();
+        let rx = std::thread::spawn(move || {
+            let r1 = { let (mut s, _) = l.accept().unwrap(); let o = o.clone(); std::thread::spawn(move || receive_file_ex(&mut s, &o, "tag", &mut |_, _, _| Ok(()), &AtomicBool::new(false), &mut |_, _| {})) };
+            let r2 = receive_file_ex(&mut l.accept().unwrap().0, &o, "tag", &mut |_, _, _| Ok(()), &AtomicBool::new(false), &mut |_, _| {});
+            (r1.join().unwrap().unwrap().1, r2.unwrap().1)
+        });
+        // C sends one block by hand, then waits.
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        write_frame(&mut c, &json!({"type":"pb.transfer.offer","body":{"id":"c","name":"x.bin","size":c_data.len(),"blockSize":bs}})).unwrap();
+        assert_eq!(read_frame(&mut c).unwrap()["type"], "pb.transfer.accept");
+        write_frame(&mut c, &json!({"type":"pb.transfer.start","body":{"fromBlock":0}})).unwrap();
+        let mut root = Sha256::new();
+        let block = |c: &mut std::net::TcpStream, root: &mut Sha256, data: &[u8]| {
+            let h = Sha256::digest(data);
+            root.update(h);
+            c.write_all(&[TAG_BLOCK]).unwrap();
+            c.write_all(&(data.len() as u32).to_be_bytes()).unwrap();
+            c.write_all(&h).unwrap();
+            c.write_all(data).unwrap();
+            c.flush().unwrap();
+        };
+        block(&mut c, &mut root, &c_data[..bs]);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // B sends the same name in full meanwhile.
+        let mut b = std::net::TcpStream::connect(addr).unwrap();
+        send_file_ex(&mut b, &b_src, "x.bin", "b", MIN_BLOCK, None, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        // C finishes.
+        block(&mut c, &mut root, &c_data[bs..]);
+        c.write_all(&[TAG_DONE]).unwrap();
+        write_frame(&mut c, &json!({"type":"pb.transfer.done","body":{"root":hex(&root.finalize())}})).unwrap();
+        assert_eq!(read_frame(&mut c).unwrap()["body"]["ok"], true);
+        let (got_c, got_b) = rx.join().unwrap();
+        assert_ne!(got_c, got_b);
+        assert_eq!(std::fs::read(&got_c).unwrap(), c_data);
+        assert_eq!(std::fs::read(&got_b).unwrap(), b_data);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

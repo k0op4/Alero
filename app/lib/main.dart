@@ -13,6 +13,7 @@ import 'ui/brand.dart';
 import 'ui/expressive.dart' show motion, motionScale;
 import 'ui/qollqe_motion.dart' show MotionFade;
 import 'ui/setup.dart';
+import 'ui/smooth_wheel.dart';
 import 'ui/app_lock.dart';
 import 'ui/icon.dart';
 import 'ui/theme.dart';
@@ -30,6 +31,9 @@ Future<void> main(List<String> args) async {
     }
   }
   registerAleroLicenses();
+  SmoothWheel.install();
+  // A 2 GB phone runs out of memory and pages to swap long before Flutter's 100 MB of decoded pictures is full.
+  if (lowEnd) PaintingBinding.instance.imageCache.maximumSizeBytes = 32 << 20;
   final color = SystemColor();
   final hub = Hub();
   final boot = ValueNotifier<String?>('');

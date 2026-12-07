@@ -21,9 +21,10 @@ internal object StoragePaths {
         val base = root.canonicalFile
         val file = if (path.isEmpty()) base else File(base, path).canonicalFile
         if (file != base && !file.path.startsWith(base.path + File.separator)) throw SecurityException("path")
-        val relative = file.relativeTo(base).invariantSeparatorsPath
-        if (relative == "Android/data" || relative.startsWith("Android/data/") ||
-            relative == "Android/obb" || relative.startsWith("Android/obb/")) throw SecurityException("private")
+        // Lowercase: shared storage ignores case, so "android/DATA" is the same folder.
+        val relative = file.relativeTo(base).invariantSeparatorsPath.lowercase()
+        if (relative == "android/data" || relative.startsWith("android/data/") ||
+            relative == "android/obb" || relative.startsWith("android/obb/")) throw SecurityException("private")
         if (relative.split('/').any { it == ".trash-storage" }) throw SecurityException("trash")
         return file
     }

@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_app/app_info.dart';
 import 'package:pb_app/updater.dart';
+import 'package:flutter/services.dart';
 
 void main() {
   test('isNewerVersion compares numerically', () {
@@ -65,6 +66,18 @@ void main() {
       throwsA(isA<HttpException>()),
     );
     await server.close(force: true);
+    dir.deleteSync(recursive: true);
+  });
+
+  test('a Linux package is downloaded to the cache folder, never the shared temporary one', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final dir = Directory.systemTemp.createTempSync('alero-upd');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (call) async => '${dir.path}/${call.method}',
+    );
+    final f = await updateFile(const UpdateAsset('a.deb', '', '', 0), UpdateKind.deb);
+    expect(f.path, '${dir.path}/getApplicationCacheDirectory/alero-update/a.deb');
     dir.deleteSync(recursive: true);
   });
 }

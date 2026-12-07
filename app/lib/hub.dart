@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' as ui show Image, ImmutableBuffer, ImageDescriptor;
+import 'dart:ui' as ui
+    show Image, ImmutableBuffer, ImageDescriptor, PlatformDispatcher;
 import 'dart:ui' show AppExitResponse, AppLifecycleState;
 
 import 'package:flutter/foundation.dart';
@@ -44,7 +45,7 @@ class Xfer {
 
 /// A transfer that ended in this run: what the transfer dialog shows when it is over.
 class Ended {
-  Ended(this.x, this.ok, this.error, this.picture, {this.cancelled = false});
+  Ended(this.x, this.ok, this.error, {this.cancelled = false});
   final Xfer x;
   final bool ok, cancelled;
   final String error;
@@ -52,11 +53,15 @@ class Ended {
   /// Where Android left a received file, once moved to Descargas.
   String where = '';
 
-  /// Android moves a received file into Descargas: a received picture is kept here to preview it.
-  Uint8List? picture;
 }
 
 /// Single owner of what the UI shows. Mirrors engine events into plain state; no protocol or trust logic here.
+/// Height of a lone received picture in the transfer dialog, in logical pixels.
+const arrivedHeight = 200.0;
+
+double get _dpr =>
+    ui.PlatformDispatcher.instance.views.firstOrNull?.devicePixelRatio ?? 2;
+
 class Hub extends ChangeNotifier {
   List<pb.Peer> peers = [];
   List<Xfer> active = [];
@@ -67,7 +72,8 @@ class Hub extends ChangeNotifier {
   /// Small pictures of the photos being sent or received, by transfer id, for the window that shows them.
   final thumbs = <String, ui.Image>{};
 
-  Future<void> _thumb(String id, String name, String path) async {
+  /// [height]: decoded to that many pixels high (a lone picture's preview), else its short side fills a tile.
+  Future<void> _thumb(String id, String name, String path, {int? height}) async {
     if (path.isEmpty ||
         !RegExp(
           r'\.(jpe?g|png|gif|webp|bmp)$',
@@ -81,8 +87,8 @@ class Hub extends ChangeNotifier {
       // The short side fills a tile.
       final tall = d.height > d.width;
       final codec = await d.instantiateCodec(
-        targetWidth: tall ? 240 : null,
-        targetHeight: tall ? null : 240,
+        targetWidth: height == null && tall ? 240 : null,
+        targetHeight: height ?? (tall ? null : 240),
       );
       thumbs[id] = (await codec.getNextFrame()).image;
       codec.dispose();
@@ -312,11 +318,22 @@ class Hub extends ChangeNotifier {
   /// Files the user asked a device for, by (device, name): only that device's offer skips the question.
   final _expected = <(String, String), (bool, DateTime)>{};
 
+  @visibleForTesting
+  DateTime Function() clock = DateTime.now;
+
+  bool _stale(DateTime asked) =>
+      clock().difference(asked) > const Duration(minutes: 10);
+
   void expectFromPhone(String peerId, String name, {bool open = false}) {
-    _expected.removeWhere(
-      (_, v) => DateTime.now().difference(v.$2) > const Duration(minutes: 10),
-    );
-    _expected[(peerId, name)] = (open, DateTime.now());
+    _expected.removeWhere((_, v) => _stale(v.$2));
+    _expected[(peerId, name)] = (open, clock());
+  }
+
+  /// Asked for, and not too long ago. Looked at when a file is offered or starts, never while it downloads.
+  bool _isExpected(String peerId, String name) {
+    final v = _expected[(peerId, name)];
+    if (v != null && _stale(v.$2)) _expected.remove((peerId, name));
+    return _expected.containsKey((peerId, name));
   }
 
   ScreenFeed? screen;
@@ -650,6 +667,16 @@ class Hub extends ChangeNotifier {
   @visibleForTesting
   void onEvent(pb.Event e) => _on(e);
 
+  Timer? _progressNotice;
+
+  @override
+  void notifyListeners() {
+    // Any notice carries the latest progress too.
+    _progressNotice?.cancel();
+    _progressNotice = null;
+    super.notifyListeners();
+  }
+
   @visibleForTesting
   set expectedQr(String? id) => _qrId = id;
 
@@ -713,7 +740,7 @@ class Hub extends ChangeNotifier {
         );
         refresh();
       case pb.Event_TransferOffer()
-          when _expected.containsKey((e.peerId, e.name)) &&
+          when _isExpected(e.peerId, e.name) &&
               peers.any((p) => p.id == e.peerId && p.trusted):
         // A file we asked a phone for (explorer): no question.
         pb.respondTransfer(id: e.id, accept: true);
@@ -734,8 +761,8 @@ class Hub extends ChangeNotifier {
         final x = Xfer(e.id, e.peerName, e.name, e.size.toInt(), e.incoming)
           ..peerId = e.peerId
           ..quiet = e.incoming
-              ? _expected.containsKey((e.peerId, e.name)) ||
-                    (shotWanted != null && e.name.startsWith('Captura-PC-'))
+              ? _isExpected(e.peerId, e.name) ||
+                    (shotWanted == e.peerId && e.name.startsWith('Captura-PC-'))
               : _attaching == e.peerId || _attached.contains(e.id);
         active = [...active, x];
         _join(x);
@@ -745,6 +772,13 @@ class Hub extends ChangeNotifier {
           x.rate = e.bytesPerSec.toInt();
           x.note = '';
         }
+        // Progress comes many times a second and each notice rebuilds the whole page: ten a second are enough
+        // for the bars, and a 2 GB phone kept its frames for the animations.
+        _progressNotice ??= Timer(const Duration(milliseconds: 100), () {
+          _progressNotice = null;
+          notifyListeners();
+        });
+        return;
       case pb.Event_TransferNote():
         for (final x in active.where((x) => x.id == e.id)) {
           x.note = es(e.message);
@@ -896,28 +930,6 @@ class Hub extends ChangeNotifier {
     Ended? end;
     final batch = batches.where((b) => b.files.containsKey(e.id)).lastOrNull;
     if (x != null && batch != null) {
-      Uint8List? picture;
-      if (e.ok &&
-          !x.quiet &&
-          x.incoming &&
-          Platform.isAndroid &&
-          e.path.isNotEmpty &&
-          x.size <= 12 << 20 &&
-          RegExp(
-            r'\.(jpe?g|png|gif|webp|bmp)$',
-            caseSensitive: false,
-          ).hasMatch(x.name)) {
-        try {
-          picture = File(e.path).readAsBytesSync();
-        } catch (_) {
-          // no preview; the file is still saved
-        }
-      }
-      for (final b in batches) {
-        for (final o in b.ended.values) {
-          o.picture = null; // one preview in memory at a time
-        }
-      }
       final cancelled = e.code == 'CANCELLED';
       end = Ended(
         x,
@@ -927,7 +939,6 @@ class Hub extends ChangeNotifier {
             : cancelled
             ? tx('Cancelado')
             : explain(e.code, e.message),
-        picture,
         cancelled: cancelled,
       );
       batch.ended[e.id] = end;
@@ -936,6 +947,7 @@ class Hub extends ChangeNotifier {
     // A screenshot we asked for: read it before the platform moves it to Downloads, so it can be shown at once.
     if (e.ok &&
         x?.incoming == true &&
+        x?.peerId == shotWanted &&
         e.path.isNotEmpty &&
         (x?.name ?? '').startsWith('Captura-PC-')) {
       try {
@@ -946,9 +958,17 @@ class Hub extends ChangeNotifier {
       }
     }
     if (e.ok && x?.incoming == true && e.path.isNotEmpty) {
-      // Before Android moves it. Only for a group: a lone picture has its own, bigger preview.
-      if (end != null && !x!.quiet && (batch?.total ?? 0) > 1) {
-        await _thumb(x.id, x.name, e.path);
+      // Before Android moves it. Decoded small from the file, off the UI thread: a lone picture at the height its
+      // preview is shown, a group's to fill a tile. Reading a whole photo to decode it froze a 2 GB phone.
+      final lone = (batch?.total ?? 0) <= 1;
+      // A phone shows a lone file as its type's tile (send_preview.dart): nothing to decode.
+      if (end != null && !x!.quiet && !(lone && Platform.isAndroid)) {
+        await _thumb(
+          x.id,
+          x.name,
+          e.path,
+          height: lone ? (arrivedHeight * _dpr).round() : null,
+        );
       }
       final where = await Native.publish(e.path);
       end?.where = where;
@@ -1086,6 +1106,7 @@ class Hub extends ChangeNotifier {
         messages.add(switch (b['error']) {
           'dnd_access' => tx('En el teléfono, toca el aviso de Alero y permite el acceso a «No molestar».'),
           'no_permission' => tx('Falta un permiso en el teléfono.'),
+          'not_allowed' => tx('Actívalo en el teléfono: Alero › Ajustes › Llamadas o Mensajes en el ordenador.'),
           _ => tx('El teléfono no pudo hacerlo.'),
         });
         return;
@@ -1150,14 +1171,15 @@ class Hub extends ChangeNotifier {
           b['ok'] == true ? tx('Hecho') : tx('El ordenador no pudo hacerlo'),
         );
         return;
+      // Only the computer being viewed may draw in its window.
       case 'pb.x.screen.frame':
-        screen?.onFrame(b); // notifies by itself: the whole app does not repaint five times a second
+        if (screen?.peerId == peerId) screen?.onFrame(b); // notifies by itself: the whole app does not repaint five times a second
         return;
       case 'pb.x.screen.cursor':
-        screen?.onCursor(b);
+        if (screen?.peerId == peerId) screen?.onCursor(b);
         return;
       case 'pb.x.screen.error':
-        screen?.onError(b);
+        if (screen?.peerId == peerId) screen?.onError(b);
         return;
       case 'pb.x.pcmedia.state':
         media[peerId] = MediaState(b);

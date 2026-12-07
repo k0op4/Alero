@@ -281,11 +281,45 @@ object Features {
             @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(metrics)
             o.put("w", minOf(metrics.widthPixels, metrics.heightPixels)).put("h", maxOf(metrics.widthPixels, metrics.heightPixels))
         }
-        if (Build.MODEL.equals("Pixel 9a", true)) {
-            o.put("bodyWidthMm", 73.3).put("bodyHeightMm", 154.7).put("depthMm", 8.9)
+        // Android 9 and 10: the notch and the corners are there too, only through older doors.
+        if (Build.VERSION.SDK_INT in 28..29 && !o.has("cutout")) oldCutout(wm)?.let { o.put("cutout", it) }
+        if (!o.has("radius")) {
+            val id = ctx.resources.getIdentifier("rounded_corner_radius", "dimen", "android")
+            if (id != 0) ctx.resources.getDimensionPixelSize(id).takeIf { it > 0 }?.let { o.put("radius", it) }
         }
+        // Physical size of the panel, so each model is described and drawn with its own measures.
+        val real = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(real)
+        val upright = real.widthPixels <= real.heightPixels
+        val wmm = o.getInt("w") * 25.4 / (if (upright) real.xdpi else real.ydpi)
+        val hmm = o.getInt("h") * 25.4 / (if (upright) real.ydpi else real.xdpi)
+        // Some vendors report nonsense densities: only a diagonal a phone or tablet can have is sent.
+        if (Math.hypot(wmm, hmm) / 25.4 in 3.0..15.0) o.put("wmm", wmm).put("hmm", hmm)
         o.put("density", ctx.resources.displayMetrics.density.toDouble())
         return o
+    }
+
+    private fun screenPrefs() = ctx.getSharedPreferences("screen", Context.MODE_PRIVATE)
+
+    private fun cutoutJson(r: android.graphics.Rect) =
+        JSONObject().put("x", r.left).put("y", r.top).put("w", r.width()).put("h", r.height())
+
+    /** Android 10 asks the display (only meaningful upright); Android 9 only tells a window (see [rememberCutout]). */
+    private fun oldCutout(wm: WindowManager): JSONObject? {
+        if (Build.VERSION.SDK_INT >= 29) {
+            @Suppress("DEPRECATION") val d = wm.defaultDisplay
+            if (d.rotation == android.view.Surface.ROTATION_0) d.cutout?.boundingRects?.firstOrNull()?.let { return cutoutJson(it) }
+        }
+        return screenPrefs().getString("cutout", null)?.let { JSONObject(it) }
+    }
+
+    /** The notch an Android 9 window saw while upright, kept for when only the service is running. */
+    fun rememberCutout(r: android.graphics.Rect) {
+        if (!::ctx.isInitialized) return
+        val json = cutoutJson(r).toString()
+        if (screenPrefs().getString("cutout", null) == json) return
+        screenPrefs().edit().putString("cutout", json).apply()
+        announce()
     }
 
     fun info(): JSONObject {

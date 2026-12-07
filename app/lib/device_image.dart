@@ -36,8 +36,25 @@ class PhoneId {
   );
 }
 
+/// Outer size of a phone in millimetres.
+class PhoneBody {
+  const PhoneBody(this.w, this.h, [this.d]);
+  final double w, h;
+
+  /// Thickness; Wikidata often lacks it.
+  final double? d;
+  String get label => '$h × $w${d == null ? '' : ' × $d'} mm';
+}
+
+/// Models whose size Wikidata does not have, from their published spec sheets, by `Build.MODEL`.
+const _knownBodies = {
+  'pixel 9a': PhoneBody(73.3, 154.7, 8.9),
+  'zte blade a5 2020': PhoneBody(72.6, 156.7, 8.0),
+};
+
 class DeviceLook {
-  const DeviceLook(this.name, {this.file, this.credit = ''});
+  const DeviceLook(this.name, {this.file, this.credit = '', this.body});
+  final PhoneBody? body;
   final String name;
 
   /// null: no verified picture for this exact model (the UI draws its generic phone).
@@ -69,7 +86,8 @@ Future<Uint8List> httpFetch(Uri url) async {
         .timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) throw HttpException('HTTP ${r.statusCode}');
     final out = BytesBuilder(copy: false);
-    await for (final chunk in r) {
+    // A server that stops sending must not leave this phone's look pending for the whole session.
+    await for (final chunk in r.timeout(const Duration(seconds: 20))) {
       out.add(chunk);
       if (out.length > _maxBytes) throw const HttpException('too large');
     }
@@ -90,9 +108,91 @@ class DeviceImages {
 
   /// Cache first (instant, offline); the network only fills what is missing.
   Future<DeviceLook> look(PhoneId id) =>
-      _pending.putIfAbsent(id.key, () => _look(id)).whenComplete(() {
+      _pending.putIfAbsent(id.key, () => _lookAll(id)).whenComplete(() {
         _pending.remove(id.key);
       });
+
+  Future<DeviceLook> _lookAll(PhoneId id) async {
+    final l = await _look(id);
+    return DeviceLook(
+      l.name,
+      file: l.file,
+      credit: l.credit,
+      body: _knownBodies[id.model.toLowerCase()] ?? await _body(id, l.name),
+    );
+  }
+
+  /// Height, width and thickness of exactly this model from Wikidata (CC0); null when it does not have them.
+  Future<PhoneBody?> _body(PhoneId id, String name) async {
+    try {
+      final dir = await _dir();
+      final index = _index ??= await _load(dir);
+      final e = index[id.key];
+      var mm = e?['body'] as List?;
+      final at = (e?['bodyAt'] as num?)?.toInt() ?? 0;
+      if (mm == null ||
+          (mm.isEmpty &&
+              _now().difference(DateTime.fromMillisecondsSinceEpoch(at)) >=
+                  _retryNone)) {
+        mm = await _wikidataBody(name);
+        index[id.key] = {
+          ...?index[id.key],
+          'body': mm,
+          'bodyAt': _now().millisecondsSinceEpoch,
+        };
+        await File('${dir.path}/index.json').writeAsString(jsonEncode(index));
+      }
+      if (mm.length < 2) return null;
+      final v = [for (final n in mm) (n as num).toDouble()];
+      return PhoneBody(v[1], v[0], v.elementAtOrNull(2));
+    } catch (_) {
+      return null; // offline: asked again next time
+    }
+  }
+
+  /// [height, width, thickness?] in mm, or empty. A network error throws, so it is not remembered as "none".
+  Future<List<double>> _wikidataBody(String name) async {
+    Future<Map> get(Map<String, String> q) async => jsonDecode(
+      utf8.decode(
+        await _fetch(
+          Uri.https('www.wikidata.org', '/w/api.php', {...q, 'format': 'json'}),
+        ),
+      ),
+    ) as Map;
+    final found = await get({
+      'action': 'wbsearchentities',
+      'search': name,
+      'language': 'en',
+      'limit': '5',
+    });
+    // The same words, with or without the maker: "Pixel 8" must not answer for "Pixel 8 Pro".
+    String words(String s) => nameTokens(s).join(' ');
+    final wanted = {words(name), words(name.split(' ').skip(1).join(' '))};
+    final hit = (found['search'] as List? ?? const [])
+        .where((r) => wanted.contains(words((r as Map)['label'] as String? ?? '')))
+        .firstOrNull as Map?;
+    if (hit == null) return const [];
+    final got = await get({
+      'action': 'wbgetentities',
+      'ids': hit['id'] as String,
+      'props': 'claims',
+    });
+    final claims =
+        ((got['entities'] as Map?)?[hit['id']] as Map?)?['claims'] as Map?;
+    double? millimetres(String property) {
+      final v = (((claims?[property] as List?)?.firstOrNull as Map?)?['mainsnak']
+          as Map?)?['datavalue'] as Map?;
+      final q = v?['value'] as Map?;
+      if (!(q?['unit'] as String? ?? '').endsWith('/Q174789')) return null;
+      return double.tryParse(q!['amount'] as String? ?? '');
+    }
+
+    final h = millimetres('P2048'),
+        w = millimetres('P2049'),
+        d = millimetres('P2610');
+    if (h == null || w == null || w < 40 || h <= w || h > 400) return const [];
+    return [h, w, ?d];
+  }
 
   Future<DeviceLook> _look(PhoneId id) async {
     try {

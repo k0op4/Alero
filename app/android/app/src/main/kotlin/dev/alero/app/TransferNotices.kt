@@ -258,6 +258,7 @@ object TransferNotices {
             if (ok.size == 1) b.addAction(Notification.Action.Builder(null, Tr.t("Compartir", "Share"), PendingIntent.getActivity(
                 c, ("share-$one").hashCode(),
                 Intent(c, MainActivity::class.java).putExtra(MainActivity.SHARE_PATH, f.path).putExtra(MainActivity.SHARE_ID, one)
+                    .putExtra(MainActivity.SHARE_TOKEN, MainActivity.shareToken(c))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )).build())

@@ -55,6 +55,7 @@ class StoragePathsTest {
             assertThrows(SecurityException::class.java) { StoragePaths.resolve(root, "../outside") }
             assertThrows(SecurityException::class.java) { StoragePaths.resolve(root, "Android/data/other.app/private") }
             assertThrows(SecurityException::class.java) { StoragePaths.resolve(root, "Android/obb") }
+            assertThrows(SecurityException::class.java) { StoragePaths.resolve(root, "android/DATA/other.app") }
             assertEquals(File(root, "Android/media").canonicalFile, StoragePaths.resolve(root, "Android/media"))
             assertThrows(SecurityException::class.java) { StoragePaths.resolve(root, ".trash-storage") }
             assertThrows(SecurityException::class.java) { StoragePaths.resolve(root, ".trash-storage/DCIM/file.jpg") }

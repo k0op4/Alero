@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui show Image;
 
 import 'package:flutter/material.dart' hide Icon, Text;
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
@@ -189,6 +190,11 @@ class _TransferState extends State<_Transfer> {
       return;
     }
     hub.removeListener(_check);
+    _close();
+  }
+
+  void _close() {
+    if (!mounted) return;
     // Another dialog may sit on top by now: remove this one, not whatever is current.
     final r = ModalRoute.of(context);
     if (r == null || !r.isActive) return;
@@ -197,8 +203,13 @@ class _TransferState extends State<_Transfer> {
         : Navigator.of(context).removeRoute(r);
   }
 
+  /// A receipt that went well closes by itself: having to press Cerrar every time is a chore.
+  Timer? _autoClose;
+  static const autoCloseAfter = Duration(seconds: 5);
+
   @override
   void dispose() {
+    _autoClose?.cancel();
     hub.removeListener(_check);
     super.dispose();
   }
@@ -212,6 +223,14 @@ class _TransferState extends State<_Transfer> {
       final finished = b.closed && done.isNotEmpty;
       final ok = done.where((d) => d.ok).toList();
       final last = ok.lastOrNull;
+      // Failures stay on screen so they are read.
+      if (finished && b.incoming && ok.length == done.length) {
+        _autoClose ??= Timer(autoCloseAfter, _close);
+      } else {
+        // A batch that joined after the end starts the wait again once it is over.
+        _autoClose?.cancel();
+        _autoClose = null;
+      }
       // The store lists it a moment after the end; until then the buttons wait.
       final h = last == null
           ? null
@@ -290,7 +309,11 @@ class _TransferState extends State<_Transfer> {
                           ),
                           if (last != null && !many) ...[
                             const SizedBox(height: Gap.m),
-                            _Arrived(last, onDisk ? h.path : null),
+                            _Arrived(
+                              last,
+                              onDisk ? h.path : null,
+                              thumb: hub.thumbs[last.x.id],
+                            ),
                           ],
                         ] else if (b.files.isEmpty) ...[
                           const SizedBox(height: Gap.s),
@@ -674,30 +697,46 @@ class _MosaicTileState extends State<_MosaicTile>
 
 /// The file that just arrived or left: its picture when it is one, its type's tile otherwise.
 class _Arrived extends StatelessWidget {
-  const _Arrived(this.d, this.path);
+  const _Arrived(this.d, this.path, {this.thumb});
   final Ended d;
 
   /// Where it is on this computer; null on the phone or when it is gone.
   final String? path;
+
+  /// A received picture, decoded small in the background ([Hub.thumbs]); null until it is ready.
+  final ui.Image? thumb;
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final name = d.x.name;
     final tile = FileTile(name, size: 72);
-    final image = d.picture != null
-        ? Image.memory(
-            d.picture!,
-            height: 200,
-            fit: BoxFit.contain,
-            cacheHeight: 400,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => tile,
+    final picture = fileKind(name) == FileKind.image;
+    // A received picture keeps its room from the start and fades in when decoded: the dialog never jumps.
+    // On a phone a received file lands as its type's tile; the picture is one tap away (Abrir).
+    final phone = Platform.isAndroid && d.x.incoming;
+    final Widget? image = phone
+        ? null
+        : picture && d.x.incoming
+        ? SizedBox(
+            height: arrivedHeight,
+            width: double.infinity,
+            child: AnimatedSwitcher(
+              duration: QollqeMotion.micro(context, Fluent.d250),
+              // Until then (or if it cannot be read) its type's tile, in the same room.
+              child: thumb == null
+                  ? Center(key: const ValueKey(0), child: tile)
+                  : RawImage(
+                      key: const ValueKey(1),
+                      image: thumb,
+                      fit: BoxFit.contain,
+                    ),
+            ),
           )
-        : path != null && fileKind(name) == FileKind.image
+        : picture && path != null
         ? Image.file(
             File(path!),
-            height: 200,
+            height: arrivedHeight,
             fit: BoxFit.contain,
             cacheHeight: 400,
             frameBuilder: (c, child, frame, sync) =>
@@ -713,6 +752,8 @@ class _Arrived extends StatelessWidget {
             borderRadius: BorderRadius.circular(Radii.chip),
             child: image,
           )
+        else if (phone)
+          _Landed(tile)
         else
           tile,
         const SizedBox(height: Gap.s),
@@ -725,6 +766,58 @@ class _Arrived extends StatelessWidget {
         ),
         Text(size(d.x.size), style: t.bodySmall),
       ],
+    );
+  }
+}
+
+/// A received file's tile drops in with a spring and a tick pops on its corner.
+class _Landed extends StatelessWidget {
+  const _Landed(this.tile);
+  final Widget tile;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: motion(context, const Duration(milliseconds: 520)),
+      builder: (_, t, _) {
+        final drop = Curves.easeOutBack.transform(Interval(0, .7).transform(t));
+        final tick = Curves.easeOutBack.transform(Interval(.45, 1).transform(t));
+        return SizedBox(
+          width: 84,
+          height: 84,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Transform.translate(
+                offset: Offset(0, 14 * (1 - drop)),
+                child: Opacity(
+                  opacity: Interval(0, .35).transform(t),
+                  child: Transform.scale(scale: .7 + .3 * drop, child: tile),
+                ),
+              ),
+              Positioned(
+                right: 0,
+                bottom: 0,
+                child: Transform.scale(
+                  scale: tick,
+                  child: Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: s.primary,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: s.surfaceContainerHigh, width: 2.5),
+                    ),
+                    child: Icon(FluentIcons.checkmark_24_regular, size: 15, fill: 1, color: s.onPrimary),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

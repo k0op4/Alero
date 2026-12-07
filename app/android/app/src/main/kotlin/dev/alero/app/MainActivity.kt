@@ -9,6 +9,9 @@ import android.content.ClipData
 import android.content.Context
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
+import android.os.Environment
 import androidx.core.content.ContextCompat
 import android.widget.Toast
 import android.content.ContentValues
@@ -56,6 +59,9 @@ class MainActivity : FlutterActivity() {
         Tr.load(this)
         security.secureWindow()
         Notifier.init(this)
+        // Android 8-9 saves received files with a plain copy into Download/Alero: ask for that now, not on the first file.
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 50)
         // Copies left by a process killed mid-copy (a finished copy is unlinked at once); fresh ones may still be in use.
         File(cacheDir, "outgoing").listFiles()?.forEach { if (it.lastModified() < System.currentTimeMillis() - 600_000) it.delete() }
         Features.start(this)
@@ -68,6 +74,17 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         engines--
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (Build.VERSION.SDK_INT != 28) return
+        window.decorView.post {
+            val r = window.decorView.rootWindowInsets?.displayCutout?.boundingRects?.firstOrNull()
+            if (r != null && r.top == 0 && resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) {
+                Features.rememberCutout(r)
+            }
+        }
     }
 
     override fun onPause() {
@@ -580,7 +597,8 @@ class MainActivity : FlutterActivity() {
     // The descriptor stays open until Dart calls closeFd when the transfer ends: the engine reads from it.
     /** Another app's share must never point Alero at its own private files (keys, pairings) to send them out. */
     private fun ownData(uri: Uri): Boolean = when (uri.scheme) {
-        "content" -> uri.authority?.startsWith(packageName) == true
+        // Without the "user@" part Android accepts in front of an authority (content://0@...).
+        "content" -> uri.authority?.substringAfterLast('@').let { it == packageName || it?.startsWith("$packageName.") == true }
         "file" -> try {
             val path = File(uri.path ?: "").canonicalPath
             listOfNotNull(applicationInfo.dataDir, applicationInfo.deviceProtectedDataDir, externalCacheDir?.parentFile?.path)
@@ -670,9 +688,9 @@ class MainActivity : FlutterActivity() {
     /** Moves a received file from the app's private folder to Downloads/Alero. Returns where it went. */
     private fun publish(path: String): String {
         val src = File(path)
-        if (Build.VERSION.SDK_INT < 29) return path // MediaStore.Downloads is API 29+
         // A file of a sent folder arrives under incoming/Folder/sub/: keep those folders in Downloads.
         val sub = path.substringAfter("/incoming/", "").substringBeforeLast('/', "")
+        if (Build.VERSION.SDK_INT < 29) return publishLegacy(src, path, sub) // MediaStore.Downloads is API 29+
         val rel = if (sub.isEmpty()) "Download/Alero" else "Download/Alero/$sub"
         return try {
             val cv = ContentValues().apply {
@@ -696,9 +714,35 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** Android 8-9 (no MediaStore.Downloads): a plain copy into /sdcard/Download/Alero, which needs the storage permission. */
+    private fun publishLegacy(src: File, path: String, sub: String): String {
+        if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            // Asked now, so the next file lands in Downloads; this one stays in the app's folder, where its path is shown.
+            runOnUiThread { requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 50) } // a code of its own: onRequestPermissionsResult ignores it
+            return path
+        }
+        return try {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), if (sub.isEmpty()) "Alero" else "Alero/$sub")
+            require(dir.isDirectory || dir.mkdirs()) { "no folder" }
+            var dest = File(dir, src.name)
+            var n = 1
+            while (dest.exists()) dest = File(dir, "${src.nameWithoutExtension} (${n++})" + (if (src.extension.isEmpty()) "" else ".${src.extension}"))
+            src.copyTo(dest)
+            require(dest.length() == src.length()) { "incomplete file" }
+            fileLocations.edit().putString(path, Uri.fromFile(dest).toString()).apply()
+            MediaScannerConnection.scanFile(this, arrayOf(dest.path), null, null)
+            src.delete()
+            "Descargas/Alero/${if (sub.isEmpty()) "" else "$sub/"}${dest.name}"
+        } catch (e: Exception) {
+            android.util.Log.w("AleroShare", "publish to Downloads failed", e)
+            path
+        }
+    }
+
     /** «Compartir» on a received file's notification: the system share sheet with that file. True if it was one. */
     private fun shareReceived(i: Intent): Boolean {
         val path = i.getStringExtra(SHARE_PATH) ?: return false
+        if (i.getStringExtra(SHARE_TOKEN) != shareToken(this)) return false // not from Alero's own notification
         val id = i.getStringExtra(SHARE_ID) ?: ""
         i.removeExtra(SHARE_PATH)
         Thread {
@@ -722,6 +766,14 @@ class MainActivity : FlutterActivity() {
         /** Set by the received-file notification's «Compartir». */
         const val SHARE_PATH = "alero.share.path"
         const val SHARE_ID = "alero.share.id"
+        const val SHARE_TOKEN = "alero.share.token"
+
+        /** Only Alero knows it: the activity is exported, so any app can send it a SHARE_PATH. */
+        @Synchronized fun shareToken(c: Context): String {
+            val p = c.getSharedPreferences("share", Context.MODE_PRIVATE)
+            return p.getString(SHARE_TOKEN, null)
+                ?: java.util.UUID.randomUUID().toString().also { p.edit().putString(SHARE_TOKEN, it).apply() }
+        }
         private var channel: MethodChannel? = null
         private var shared: Intent? = null
         /** Alero is on screen (it may open another app), and its Dart side runs. */

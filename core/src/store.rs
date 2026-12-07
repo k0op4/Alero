@@ -57,6 +57,13 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // ipc.json (the token that drives the engine), history and clipboard text live here: this user only.
+        // Also repairs folders made 0755 by older versions.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         Ok(Self { dir: dir.to_path_buf(), lock: Mutex::new(()) })
     }
 
@@ -176,6 +183,18 @@ mod tests {
         std::fs::write(dir.join("peers.json"), b"{broken").unwrap();
         assert!(s.update_peers(|l| { l.push(PeerRecord { id: "b".into(), name: "x".into(), addr: None, paused: false }); true }).is_err());
         assert_eq!(std::fs::read(dir.join("peers.json")).unwrap(), b"{broken");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_is_private_even_if_it_already_existed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("alero-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Store::open(&dir).unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         let _ = std::fs::remove_dir_all(dir);
     }
 

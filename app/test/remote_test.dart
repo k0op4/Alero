@@ -3,6 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pb_app/hub.dart';
 import 'package:pb_app/ui/remote_ui.dart';
 import 'package:pb_app/remote.dart';
+import 'dart:convert';
+import 'package:pb_app/pc_remote.dart';
+import 'package:pb_app/src/rust/api/engine.dart' as pb;
 
 class RecordingHub extends Hub {
   final sent = <(String, Map<String, Object?>)>[];
@@ -202,5 +205,22 @@ void main() {
     expect(i.wifiLabel, 'Wi-Fi 6 · 5 GHz · 1201 Mbps · señal buena');
     expect(PeerInfo({'wifi': {'mhz': 2437}}).wifiLabel, '2,4 GHz');
     expect(PeerInfo({'network': 'wifi'}).wifiLabel, '');
+  });
+
+  test('only the computer being viewed draws on its screen', () {
+    final hub = RecordingHub();
+    final feed = hub.screen = ScreenFeed(hub, 'a')..running = true;
+    void frame(String peer) => hub.onEvent(
+      pb.Event.message(
+        peerId: peer,
+        kind: 'pb.x.screen.frame',
+        body: jsonEncode({'jpeg': 'AQID', 'seq': 1}),
+      ),
+    );
+    frame('b');
+    expect(feed.frame, isNull);
+    expect(hub.sent, isEmpty);
+    frame('a');
+    expect(feed.frame, [1, 2, 3]);
   });
 }

@@ -25,7 +25,7 @@ use x11_dl::xrandr::Xrandr;
 use x11_dl::xtest::Xf86vmode as XTest;
 
 use super::{Caps, Media};
-use crate::linux::{is_wayland, set_clipboard, which};
+use crate::linux::{is_wayland, private_dir, set_clipboard, which};
 
 // --- capabilities ----------------------------------------------------------------------------------------
 
@@ -596,10 +596,14 @@ pub fn media_art() -> Option<Vec<u8>> {
     let (_, props) = current_player(&conn)?;
     let url = prop_cast::<PropMap>(&props, "Metadata")?.get("mpris:artUrl")?.0.as_str()?.to_string();
     let bytes = if let Some(path) = url.strip_prefix("file://") {
-        std::fs::read(percent_decode(path)).ok()?
+        // The player names the file: a FIFO would hang and /dev/zero fill memory, so look before reading.
+        let path = percent_decode(path);
+        std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= 150_000)?;
+        std::fs::read(path).ok()?
     } else if url.starts_with("https://") || url.starts_with("http://") {
+        // -g: no URL globbing; redirects stay on the web (never file:, ftp:…).
         let out = Command::new(which("curl")?)
-            .args(["-sfL", "--max-time", "3", "--max-filesize", "150000", "--", &url])
+            .args(["-sfLg", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "3", "--max-filesize", "150000", "--", &url])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -768,7 +772,7 @@ fn shot_tool() -> Option<(&'static str, std::path::PathBuf)> {
 
 fn capture_wayland(cursor: bool) -> Option<(u32, u32, Vec<u8>)> {
     let (tool, path) = shot_tool()?;
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = private_dir()?;
     let file = dir.join(format!("alero-shot-{}.png", std::process::id()));
     let mut args: Vec<&std::ffi::OsStr> = match tool {
         "spectacle" => vec!["-b".as_ref(), "-n".as_ref(), "-f".as_ref(), "-o".as_ref(), file.as_os_str()],

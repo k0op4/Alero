@@ -141,7 +141,10 @@ object Files {
 
     // --- messages ---------------------------------------------------------------------------------------
 
+    private val requests = setOf("pb.x.fs.roots.request", "pb.x.fs.list", "pb.x.fs.thumb", "pb.x.fs.get", "pb.x.fs.getdir", "pb.x.fs.delete", "pb.x.fs.rename")
+
     fun handle(peer: String, kind: String, body: JSONObject) {
+        if (kind !in requests) return // an answer ("denied", "roots") from another phone is never answered back
         if (!allowed()) {
             Bridge.sendTo(peer, "pb.x.fs.denied", JSONObject().put("reason", "not_allowed"))
             askOwner()
@@ -465,12 +468,19 @@ object Files {
         return if (root == "storage") storageFile(id).takeIf { id.isNotEmpty() && it.isFile } else uriFor(root, id)
     }
 
+    /** Never a whole location, however it is named ("." in shared storage, a granted folder's own id). */
+    private fun wholeLocation(t: Any) = when (t) {
+        is java.io.File -> t == Environment.getExternalStorageDirectory().canonicalFile
+        is Uri -> DocumentsContract.isDocumentUri(ctx, t) && DocumentsContract.getDocumentId(t) == DocumentsContract.getTreeDocumentId(t)
+        else -> false
+    }
+
     /** Deletes or renames one entry and says how it went (`pb.x.fs.done`); the computer lists the folder again. */
     private fun change(peer: String, b: JSONObject, op: String) {
         val to = b.optString("to").trim()
         val reason = try {
             if (op == "rename" && !StoragePaths.validName(to)) "bad_name"
-            else when (val t = target(b)) {
+            else when (val t = target(b)?.takeUnless(::wholeLocation)) {
                 is java.io.File -> fileOp(t, op, to)
                 is Uri -> uriOp(t, op, to)
                 else -> "unsupported"
@@ -523,6 +533,7 @@ object Files {
         val o = object : ContentObserver(main) {
             private val tell = Runnable {
                 synchronized(cache) { cache.clear() }
+                if (!allowed()) watchers.clear() // switched off since they asked
                 watchers.entries.removeIf { System.currentTimeMillis() - it.value > 600_000 }
                 if (watchers.isEmpty()) {
                     ctx.contentResolver.unregisterContentObserver(this)

@@ -24,7 +24,7 @@ pub fn command(script: &Path, args: &[String]) -> Command {
     let ext = script.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let mut c = match ext.as_str() {
         "ps1" => {
-            let mut c = Command::new("powershell.exe");
+            let mut c = Command::new(if cfg!(windows) { crate::sys::system_program(crate::sys::POWERSHELL) } else { "powershell.exe".into() });
             c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script);
             c
         }
@@ -35,7 +35,13 @@ pub fn command(script: &Path, args: &[String]) -> Command {
         }
         _ => Command::new(script),
     };
-    c.args(args);
+    if ext == "ps1" {
+        // After -File, PowerShell binds "-Name:value" as a parameter: a peer's name must not start like one.
+        let dash = |ch: char| ch.is_whitespace() || matches!(ch, '-' | '\u{2013}' | '\u{2014}' | '\u{2015}');
+        c.args(args.iter().map(|a| a.trim_start_matches(dash)));
+    } else {
+        c.args(args);
+    }
     c
 }
 
@@ -95,7 +101,8 @@ mod tests {
         let evil = "a b\"; rm -rf ~ #".to_string();
         let args = vec!["C:\\x y\\f.txt".to_string(), evil.clone()];
         let c = command(Path::new("h/on-file-received.ps1"), &args);
-        assert_eq!(c.get_program(), "powershell.exe");
+        assert!(Path::new(c.get_program()).ends_with("powershell.exe"));
+        assert!(!cfg!(windows) || Path::new(c.get_program()).is_absolute());
         let got: Vec<_> = c.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert_eq!(&got[got.len() - 2..], &args[..]);
         assert!(got.contains(&"-File".to_string()));
@@ -104,5 +111,15 @@ mod tests {
         let c = command(Path::new("h/on-file-received"), &args);
         assert_eq!(c.get_program(), "h/on-file-received");
         assert_eq!(c.get_args().last().unwrap(), evil.as_str());
+    }
+
+    #[test]
+    fn a_name_cannot_pose_as_a_powershell_parameter() {
+        for name in [r"-Path:C:\x", r"- -Path:C:\x", "\u{2013}Path:C:\\x", " \u{2014}\u{2015}Path:C:\\x"] {
+            let c = command(Path::new("h/x.ps1"), &[name.to_string()]);
+            assert_eq!(c.get_args().last().unwrap(), r"Path:C:\x", "{name}");
+            let c = command(Path::new("h/x.sh"), &[name.to_string()]);
+            assert_eq!(c.get_args().last().unwrap(), name);
+        }
     }
 }

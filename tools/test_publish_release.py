@@ -12,6 +12,19 @@ import release_notes as notes_tool  # noqa: E402
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_public_english_readme_keeps_the_gallery_and_excludes_the_private_guide(self):
+        gallery = '<img src="docs/screenshots/real/isla-claro.png" alt="Alero Island">\n\n'
+        signing = '\n## Signing and limitations\n\nExisting signing identity.\n'
+        for introduction in ['Development, checks and builds run', 'Development and checks run']:
+            with self.subTest(introduction=introduction):
+                source = gallery + introduction + ' in a private repository.\n\nSee [guide](docs/DEVELOPMENT.md).\n' + signing
+                public = release.english_readme(source)
+                self.assertNotIn('docs/DEVELOPMENT.md', public)
+                self.assertIn('draft release', public)
+                self.assertTrue(public.startswith(gallery))
+                self.assertTrue(public.endswith(signing))
+                self.assertEqual(release.english_readme(public), public)
+
     def test_only_a_successful_private_main_packages_run_can_be_promoted(self):
         good = dict(repository=dict(full_name=release.PRIVATE), head_branch='main',
                     path='.github/workflows/packages.yml', status='completed',

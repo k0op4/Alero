@@ -200,7 +200,10 @@ exec "$dest/alero" "$@"
 EOF
   chmod 755 "$app/AppRun"
   image=$out/Alero-$version-linux-x86_64.AppImage
-  ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 appimagetool --no-appstream "$app" "$image"
+  # ALERO_APPIMAGE_RUNTIME: a hash-checked runtime file (CI sets it).
+  # shortcut: without it appimagetool downloads an unpinned runtime; require it if local builds get published.
+  ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 appimagetool --no-appstream \
+    ${ALERO_APPIMAGE_RUNTIME:+--runtime-file "$ALERO_APPIMAGE_RUNTIME"} "$app" "$image"
   sums "$image"
   echo "APPIMAGE=$image"
 else

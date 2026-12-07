@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show Color;
@@ -9,8 +10,16 @@ import 'l10n.dart' show L10n, tr, tx;
 /// missing fields fall back to empty values, because the other side may be an older or newer version.
 
 class ScreenShape {
-  ScreenShape(this.w, this.h, this.radius, this.cutout);
+  ScreenShape(this.w, this.h, this.radius, this.cutout, [this.wmm, this.hmm]);
   final int w, h, radius;
+
+  /// Physical size of the panel as the phone measures it; null on older versions of the app.
+  final double? wmm, hmm;
+
+  /// Diagonal in inches, e.g. "6.1″".
+  String? get inches => wmm == null || hmm == null
+      ? null
+      : '${(math.sqrt(wmm! * wmm! + hmm! * hmm!) / 25.4).toStringAsFixed(1)}″';
 
   /// Front camera hole/notch in screen pixels: (x, y, w, h).
   final (int, int, int, int)? cutout;
@@ -33,6 +42,8 @@ class ScreenShape {
               (c['h'] as num).toInt(),
             )
           : null,
+      (j['wmm'] as num?)?.toDouble(),
+      (j['hmm'] as num?)?.toDouble(),
     );
   }
 }

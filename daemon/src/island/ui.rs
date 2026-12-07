@@ -217,8 +217,9 @@ pub enum Cmd {
     Lyrics { key: String, title: String, artist: String, duration_ms: i64 },
     /// Remembers lyrics on or off.
     SaveLyrics(bool),
-    NotifRead(String),
-    NotifReply { key: String, text: String },
+    /// `peer` is the phone the notification came from, never just the selected one (None: it is gone).
+    NotifRead { key: String, peer: Option<String> },
+    NotifReply { key: String, peer: Option<String>, text: String },
     /// The window takes the keyboard (a reply is being written) or gives it back.
     Keyboard(bool),
     /// Decode a received photo's preview (answered with [`Island::set_thumb`]).
@@ -322,6 +323,8 @@ struct Ui {
     gone: HashMap<String, f32>,
     rows: HashMap<String, Spring>,
     replying: Option<String>,
+    /// The sender when the field opened: another phone can take the row over with the same key.
+    reply_peer: Option<String>,
     reply_text: String,
     replied: HashMap<String, String>,
     /// A row being dragged: its key, where the drag started and how far it went.
@@ -392,6 +395,7 @@ impl Ui {
             gone: HashMap::new(),
             rows: HashMap::new(),
             replying: None,
+            reply_peer: None,
             reply_text: String::new(),
             replied: HashMap::new(),
             swipe: None,
@@ -892,9 +896,9 @@ impl Island {
         self.media_line().filter(|(m, _)| !m.is_empty()).map(|(m, _)| format!("{}|{}", m.title, m.artist))
     }
 
-    /// The player is a music service (Spotify, YouTube Music, Tidal, Apple Music, Deezer): lyrics can be offered.
+    /// Something plays: lyrics can be offered, whatever the app or website (the island only shows listenable players).
     fn lyrics_app(&self) -> bool {
-        self.media_line().is_some_and(|(m, _)| crate::lyrics::music_app(&m.app) || crate::lyrics::music_app(&m.pkg))
+        self.media_line().is_some_and(|(m, _)| !m.is_empty())
     }
 
     /// Lyrics are on and the player has them to offer.
@@ -1051,8 +1055,10 @@ impl Island {
 
     /// A notification leaves the list; Windows' own leave its centre too.
     fn drop_notif(&mut self, key: &str) {
+        // A phone can name a key "win:5": only an entry that is Windows' own reaches its centre.
+        let win = self.model.notifs.iter().any(|n| n.key == key && n.is_win());
         self.model.dismiss_notif(key);
-        if let Some(id) = key.strip_prefix(WIN).and_then(|s| s.parse().ok()) {
+        if let Some(id) = key.strip_prefix(WIN).filter(|_| win).and_then(|s| s.parse().ok()) {
             self.ui.win_gone.insert(id);
             self.cmds.push(Cmd::WinDismiss(id));
         }
@@ -1638,10 +1644,20 @@ impl Island {
         if text.is_empty() {
             return;
         }
-        self.cmds.push(Cmd::NotifReply { key: key.clone(), text: text.clone() });
-        self.ui.replied.insert(key.clone(), text);
-        self.ui.read.insert(key);
+        let peer = self.ui.reply_peer.clone().filter(|_| self.ui.replying.as_deref() == Some(key.as_str()));
+        let sendable = peer.is_some();
+        self.cmds.push(Cmd::NotifReply { key: key.clone(), peer, text: text.clone() });
+        // Without a sender the command only reports the failure: nothing was answered.
+        if sendable {
+            self.ui.replied.insert(key.clone(), text);
+            self.ui.read.insert(key);
+        }
         self.stop_reply();
+    }
+
+    /// The phone a listed notification came from.
+    fn notif_peer(&self, key: &str) -> Option<String> {
+        self.model.notifs.iter().find(|n| n.key == key && !n.is_win()).map(|n| n.peer.clone())
     }
 
     /// How close a file being carried is to the island, 0 (far, or nothing carried) to 1 (on it).
@@ -1970,7 +1986,7 @@ impl Island {
             }
             Act::NotifRead(key) => {
                 if self.model.notifs.iter().any(|n| n.key == key && n.markable) {
-                    self.cmds.push(Cmd::NotifRead(key.clone()));
+                    self.cmds.push(Cmd::NotifRead { key: key.clone(), peer: self.notif_peer(&key) });
                 }
                 self.ui.read.insert(key);
             }
@@ -1978,6 +1994,7 @@ impl Island {
                 if self.ui.replying.as_deref() == Some(key.as_str()) {
                     self.stop_reply();
                 } else {
+                    self.ui.reply_peer = self.notif_peer(&key);
                     self.ui.replying = Some(key);
                     self.ui.reply_text.clear();
                     self.cmds.push(Cmd::Keyboard(true));
@@ -2397,7 +2414,7 @@ impl Island {
                 let cells = tools::weekday(tools::Date { year, month, day: 1 }) + tools::days_in(year, month);
                 (CAL_W + 226.0, (TAB_H + 76.0 + 32.0 * cells.div_ceil(7) as f32).max(TAB_H + 206.0))
             }
-            View::Page(Page::Status) => (404.0, TAB_H + 188.0),
+            View::Page(Page::Status) => (404.0, TAB_H + 124.0),
             View::Page(Page::Controls) => {
                 let n = control_keys(&self.cfg.controls, m.target_id().is_some_and(|id| m.adb.contains_key(&id))).len();
                 (404.0, controls_top(n) + 66.0)
@@ -2641,6 +2658,10 @@ impl Island {
         }
         // The clock of the player and the progress bars.
         if self.phase == Phase::Open && matches!(self.shown, View::Page(Page::Player) | View::Page(Page::Home) | View::Transfer(_)) && self.clock.fract() < dt as f64 {
+            self.dirty = true;
+        }
+        // The sung line's words light up as they come: a few frames a second while the lyrics play.
+        if self.phase == Phase::Open && self.shown == View::Page(Page::Player) && self.lyric_live() && (self.clock * 6.0).fract() < dt as f64 * 6.0 {
             self.dirty = true;
         }
         // A download of unknown size draws a gliding bar: every frame while its card is up.
@@ -3185,7 +3206,16 @@ fn draw_home(d: &mut Draw, m: &Model, cfg: &IslandConfig, body: R, media: Option
                 d.add(R::new(body.x + PAD, y, room + 58.0, 48.0), Act::Device);
                 d.text_in(&p.name, tx, mid - 3.0, room, 15.5, Weight::Bold, 1.0);
                 let multi = m.phones().len() > 1;
-                let sub = if multi { t("Conectado · toca para cambiar", "Connected · tap to switch") } else { t("Conectado", "Connected") };
+                // Several phones: a floating switch on the picture's corner and which one of them this is.
+                let sub = if multi {
+                    let at = m.phones().iter().position(|x| x.id == p.id).unwrap_or(0) + 1;
+                    d.cv.circle(c.0 + 15.0, c.1 + 14.0, 11.0, color(d.pal.accent, 1.0), None);
+                    icon(d.cv, Icon::Swap, c.0 + 15.0, c.1 + 14.0, 15.0, color(d.pal.chip, 1.0), None);
+                    format!("{} · {at}/{}", t("Conectado", "Connected"), m.phones().len())
+                } else {
+                    t("Conectado", "Connected").to_string()
+                };
+                let sub = sub.as_str();
                 let sw = d.fonts.measure(sub, 12.5, Weight::Regular);
                 d.text_in(sub, tx, mid + 15.0, room, 12.5, Weight::Regular, 0.6);
                 // The battery follows the state, small: a glyph filled to the level and the number.
@@ -3234,7 +3264,8 @@ fn draw_home(d: &mut Draw, m: &Model, cfg: &IslandConfig, body: R, media: Option
             Some(img) => d.cv.image(img, R::new(r.x + 7.0, r.y + 7.0, 30.0, 30.0), 8.0, 1.0, None),
             None => icon(d.cv, Icon::Music, r.x + 22.0, r.cy(), 18.0, color(d.pal.accent, 1.0), None),
         }
-        let label = if md.artist.is_empty() { md.title.clone() } else { format!("{} — {}", md.title, md.artist) };
+        let by = [md.artist.as_str(), md.site.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+        let label = if by.is_empty() { md.title.clone() } else { format!("{} — {by}", md.title) };
         d.text_in(&label, r.x + 47.0, r.cy() + 4.8, r.w - 47.0 - 54.0, 13.5, Weight::Medium, 1.0);
         let toggle = if pc { Act::PcMedia("toggle") } else { Act::PhoneMedia("toggle") };
         d.round((r.right() - 24.0, r.cy()), 34.0, if md.playing { Icon::Pause } else { Icon::Play }, toggle, None, d.pal.fg);
@@ -3300,46 +3331,42 @@ fn draw_player(d: &mut Draw, body: R, media: Option<(&super::model::Media, bool)
     // The player's column: the whole card, or its left part when the lyrics take the right.
     let col_w = if ly { 272.0 } else { body.w - 40.0 };
     let right = x0 + col_w;
-    let art = if ly { R::new(x0, body.y + 20.0, 64.0, 64.0) } else { R::new(x0, body.y + 22.0, 84.0, 84.0) };
-    let radius = if ly { 12.0 } else { 16.0 };
+    let art = R::new(x0, body.y + 20.0, 72.0, 72.0);
     match &md.art {
-        Some(img) => d.cv.image(img, art, radius, 1.0, None),
+        Some(img) => d.cv.image(img, art, 14.0, 1.0, None),
         None => {
-            d.cv.squircle(art, radius, color(d.pal.chip_hi, 1.0), None);
+            d.cv.squircle(art, 14.0, color(d.pal.chip_hi, 1.0), None);
             icon(d.cv, Icon::Music, art.cx(), art.cy(), art.w * 0.36, color(d.pal.fg, 0.6), None);
         }
     }
-    let tx = art.right() + if ly { 14.0 } else { 16.0 };
+    // Where it plays is a badge on the cover's corner; when the other device has something too, it switches to it.
+    let other = if is_pc { has_phone } else { has_pc };
+    let (bx, by_) = (art.right() - 3.0, art.bottom() - 3.0);
+    let badge = R::new(bx - 13.0, by_ - 13.0, 26.0, 26.0);
+    let fill = if other && d.hot(badge) { d.pal.chip_hi } else { d.pal.chip };
+    d.cv.circle(bx, by_, 13.0, color(d.pal.bg, 1.0), None);
+    d.cv.circle(bx, by_, 11.0, color(fill, 1.0), None);
+    icon(d.cv, if is_pc { Icon::Desktop } else { Icon::Phone }, bx, by_, 13.0, color(d.pal.fg, 0.9), None);
+    if other {
+        d.add(badge, Act::Source);
+    }
+    let tx = art.right() + 16.0;
     let tw = (if ly { right } else { body.right() - PAD - 40.0 }) - tx;
-    let (chip_y, title_y, artist_y) = if ly { (art.y + 44.0, art.y + 17.0, art.y + 35.0) } else { (body.y + 24.0, body.y + 68.0, body.y + 88.0) };
-    d.text_in(&md.title, tx, title_y, tw, if ly { 16.0 } else { 17.5 }, Weight::Bold, 1.0);
-    if !md.artist.is_empty() {
-        d.text_in(&md.artist, tx, artist_y, tw, 13.0, Weight::Regular, 0.62);
+    d.text_in(&md.title, tx, art.y + 24.0, tw, 16.5, Weight::Bold, 1.0);
+    // In a browser, say which site plays it ("Channel · YouTube"): the icon alone would only show the browser.
+    let by = [md.artist.as_str(), md.site.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+    if !by.is_empty() {
+        d.text_in(&by, tx, art.y + 44.0, tw, 13.0, Weight::Regular, 0.62);
     }
-    // Which player: this computer or the phone. The other one can be picked when it has something.
-    let mut x = tx;
-    for (pc, label, has) in [(true, t("Este equipo", "This computer"), has_pc), (false, t("Teléfono", "Phone"), has_phone)] {
-        let h = if ly { 20.0 } else { 22.0 };
-        let r = R::new(x, chip_y, d.fonts.measure(label, 12.0, Weight::Medium) + 20.0, h);
-        if r.right() > tx + tw + 30.0 {
-            break;
-        }
-        let on = pc == is_pc;
-        let (bg, fg) = if on { (d.pal.accent, d.pal.on_accent) } else { (if d.hot(r) && has { d.pal.chip_hi } else { d.pal.chip }, d.pal.fg) };
-        d.cv.squircle(r, h / 2.0, color(bg, 1.0), None);
-        d.cv.text(d.fonts, label, r.x + 10.0, r.y + h / 2.0 + 4.4, 12.0, Weight::Medium, fg, if on || has { 1.0 } else { 0.4 });
-        if !on && has {
-            d.add(r, Act::Source);
-        }
-        x = r.right() + 6.0;
-    }
-    // Progress: drag it to move through the song. Grows and shows its knob under the pointer.
-    let py = if ly { body.y + 104.0 } else { body.y + 128.0 };
+    let place = if is_pc { t("En este equipo", "On this computer") } else { t("En el teléfono", "On the phone") };
+    d.text_in(place, tx, art.y + 64.0, tw, 11.5, Weight::Medium, 0.42);
+    // Progress across the column, the times under its ends. Drag it to move through the song.
+    let py = art.bottom() + 18.0;
     let dur = md.duration_ms;
     let pos = md.position_now();
     let f = pv.ui.seek.unwrap_or(if dur > 0 { pos as f32 / dur as f32 } else { 0.0 }).clamp(0.0, 1.0);
     let shown_pos = if pv.ui.seek.is_some() { (f as f64 * dur as f64) as i64 } else { pos };
-    let track = R::new(x0 + 44.0, py - 2.0, col_w - 88.0, 4.0);
+    let track = R::new(x0, py - 2.0, col_w, 4.0);
     let grab = track.inflate(9.0);
     let active = d.hot(grab) || pv.ui.seek.is_some();
     let bar = if active { R::new(track.x, track.y - 1.0, track.w, 6.0) } else { track };
@@ -3351,22 +3378,22 @@ fn draw_player(d: &mut Draw, body: R, media: Option<(&super::model::Media, bool)
         d.cv.circle(bar.x + bar.w * f, bar.cy(), 6.0, color(d.pal.accent, 1.0), None);
     }
     if dur > 0 {
-        d.text(&fmt_time(shown_pos), x0, py + 4.5, 12.5, Weight::Regular, 0.6);
+        d.text(&fmt_time(shown_pos), x0, py + 18.0, 11.5, Weight::Regular, 0.55);
         let left = format!("−{}", fmt_time(dur - shown_pos));
-        let w = d.fonts.measure(&left, 12.5, Weight::Regular);
-        d.text(&left, right - w, py + 4.5, 12.5, Weight::Regular, 0.6);
+        let w = d.fonts.measure(&left, 11.5, Weight::Regular);
+        d.text(&left, right - w, py + 18.0, 11.5, Weight::Regular, 0.55);
         d.add(grab, Act::Seek);
     }
-    // Controls: lyrics on the left, the transport in the middle, the volume on the right.
-    // Keep the transport and volume above the rounded bottom corners in both layouts.
+    // The transport sits together in one capsule on the left; lyrics and volume on the right.
     let cy = body.bottom() - 36.0;
+    let (prev, toggle, next) = if is_pc { (Act::PcMedia("prev"), Act::PcMedia("toggle"), Act::PcMedia("next")) } else { (Act::PhoneMedia("prev"), Act::PhoneMedia("toggle"), Act::PhoneMedia("next")) };
+    let (fg, bg, chip) = (d.pal.fg, d.pal.bg, d.pal.chip);
+    d.cv.squircle(R::new(x0, cy - 20.0, 124.0, 40.0), 20.0, color(chip, 1.0), None);
+    d.round((x0 + 22.0, cy), 30.0, Icon::Prev, prev, Some(chip), fg);
+    d.round((x0 + 62.0, cy), 34.0, if md.playing { Icon::Pause } else { Icon::Play }, toggle, Some(fg), bg);
+    d.round((x0 + 102.0, cy), 30.0, Icon::Next, next, Some(chip), fg);
+    // The speaker button stretches to the left into a slider; the lyrics button steps aside for it.
     let v = pv.ui.vol.value.clamp(0.0, 1.2);
-    if pv.lyrics_app {
-        let bg = if pv.ui.lyrics_on { mix(d.pal.chip_hi, d.pal.accent, 0.35) } else { d.pal.chip };
-        let fg = d.pal.fg;
-        d.round((x0 + 16.0, cy), 32.0, Icon::Lyrics, Act::Lyrics, Some(bg), fg);
-    }
-    // The speaker button stretches to the left into a slider; the transport steps aside for it.
     let open_w = if ly { 96.0 } else { 140.0 };
     let pw = 32.0 + (open_w - 32.0) * v;
     let pill = R::new(right - pw, cy - 16.0, pw, 32.0);
@@ -3387,20 +3414,14 @@ fn draw_player(d: &mut Draw, body: R, media: Option<(&super::model::Media, bool)
         }
     }
     let low = pv.volume.is_some_and(|x| x < 0.34);
-    let (sbg, sfg) = (if v > 0.05 { d.pal.chip_hi } else { d.pal.chip }, d.pal.fg);
-    d.round((right - 16.0, cy), 32.0, if low { Icon::SpeakerLow } else { Icon::Volume }, Act::VolButton, Some(sbg), sfg);
-    let shift = -(if ly { 40.0 } else { 16.0 }) * v.min(1.1);
-    let mid = (if ly { x0 + col_w / 2.0 } else { body.cx() }) + shift;
-    let gap = if ly { 46.0 } else { 62.0 };
-    let (prev, toggle, next) = if is_pc { (Act::PcMedia("prev"), Act::PcMedia("toggle"), Act::PcMedia("next")) } else { (Act::PhoneMedia("prev"), Act::PhoneMedia("toggle"), Act::PhoneMedia("next")) };
-    let fg = d.pal.fg;
-    let bg = d.pal.bg;
-    d.round((mid - gap, cy), 30.0, Icon::Prev, prev, Some(bg), fg);
-    d.round((mid, cy), 36.0, if md.playing { Icon::Pause } else { Icon::Play }, toggle, Some(fg), bg);
-    d.round((mid + gap, cy), 30.0, Icon::Next, next, Some(bg), fg);
+    let sbg = if v > 0.05 { d.pal.chip_hi } else { d.pal.chip };
+    d.round((right - 16.0, cy), 32.0, if low { Icon::SpeakerLow } else { Icon::Volume }, Act::VolButton, Some(sbg), fg);
+    if pv.lyrics_app {
+        let lbg = if pv.ui.lyrics_on { mix(d.pal.chip_hi, d.pal.accent, 0.35) } else { d.pal.chip };
+        d.round((pill.x - 24.0, cy), 32.0, Icon::Lyrics, Act::Lyrics, Some(lbg), fg);
+    }
     if ly {
-        d.cv.squircle(R::new(body.x + 312.0, body.y + 22.0, 1.0, body.h - 44.0), 0.5, color(d.pal.fg, 0.14), None);
-        draw_lyrics(d, R::new(body.x + 334.0, body.y + 14.0, body.w - 334.0 - 56.0, body.h - 28.0), pv);
+        draw_lyrics(d, R::new(body.x + 334.0, body.y + 14.0, body.w - 334.0 - 56.0, body.h - 28.0), pv, pos);
     }
 }
 
@@ -3427,11 +3448,12 @@ fn wrap(fonts: &mut Fonts, s: &str, size: f32, w: Weight, max: f32, rows: usize)
     out
 }
 
-/// The lyrics column: the sung line bright, the rest dimmed, scrolling so the sung line stays near the top.
-fn draw_lyrics(d: &mut Draw, area: R, pv: &PlayerView) {
+/// The lyrics column: a third of the way down sits the sung line, larger, its words lighting up as they are sung and an
+/// accent mark beside it; lines grow as they near that place and shrink as they leave it, so nothing jumps while it scrolls.
+fn draw_lyrics(d: &mut Draw, area: R, pv: &PlayerView, pos: i64) {
     let status = |d: &mut Draw, msg: &str| {
-        let fit = d.fonts.fit(msg, 14.0, Weight::Medium, area.w);
-        d.text(&fit, area.x, area.y + 30.0, 14.0, Weight::Medium, 0.62);
+        let fit = d.fonts.fit(msg, 13.5, Weight::Medium, area.w);
+        d.text(&fit, area.x, area.cy() + 5.0, 13.5, Weight::Medium, 0.55);
     };
     let lines = match pv.lines {
         None => return status(d, t("Buscando la letra…", "Looking for the lyrics…")),
@@ -3439,42 +3461,64 @@ fn draw_lyrics(d: &mut Draw, area: R, pv: &PlayerView) {
         Some(Some(l)) if l.is_empty() => return status(d, t("Instrumental ♪", "Instrumental ♪")),
         Some(Some(l)) => l,
     };
-    const SIZE: f32 = 18.0;
-    const ROW: f32 = 23.0;
-    const GAP: f32 = 9.0;
     let cur = pv.ui.lyric_idx;
     let s = pv.ui.lyric_scroll.value.max(0.0);
     let base = s.floor() as usize;
-    // Only the lines near the sung one are laid out: the list is placed relative to it.
-    let from = base.saturating_sub(2);
-    let to = (base + 9).min(lines.len());
-    let mut blocks: Vec<(usize, Vec<String>)> = Vec::new();
-    for (i, line) in lines.iter().enumerate().take(to).skip(from) {
-        let text = if line.1.is_empty() { "♪".to_string() } else { line.1.clone() };
-        blocks.push((i, wrap(d.fonts, &text, SIZE, Weight::Bold, area.w, 3)));
+    let mut blocks: Vec<(usize, f32, f32, Vec<String>)> = Vec::new();
+    for i in base.saturating_sub(2)..(base + 6).min(lines.len()) {
+        let near = (1.0 - (i as f32 - s).abs()).clamp(0.0, 1.0);
+        let size = 13.5 + 5.0 * near;
+        let text = if lines[i].1.is_empty() { "♪".to_string() } else { lines[i].1.clone() };
+        let rows = wrap(d.fonts, &text, size, Weight::Bold, area.w, if near > 0.5 { 2 } else { 1 });
+        blocks.push((i, near, size, rows));
     }
-    let height = |rows: usize| rows as f32 * ROW + GAP;
-    // y of the base line's top, then the fraction of the way to the next one.
-    let mut top = area.y + 8.0;
-    for (i, rows) in &blocks {
+    let height = |size: f32, rows: usize| rows as f32 * size * 1.25 + 10.0;
+    let mut top = area.y + area.h * 0.36;
+    for (i, _, size, rows) in &blocks {
         if *i < base {
-            top -= height(rows.len());
+            top -= height(*size, rows.len());
         }
     }
-    let base_h = blocks.iter().find(|(i, _)| *i == base).map_or(ROW + GAP, |(_, r)| height(r.len()));
+    let base_h = blocks.iter().find(|b| b.0 == base).map_or(30.0, |b| height(b.2, b.3.len()));
     let mut y = top - s.fract() * base_h;
-    for (i, rows) in &blocks {
-        let bright = Some(*i) == cur;
-        for row in rows {
-            let baseline = y + 17.0;
-            // Faded towards the edges of the column, so lines come and go softly.
-            let fade = ((y - area.y + 4.0) / 22.0).clamp(0.0, 1.0) * ((area.bottom() - (y + ROW)) / 30.0).clamp(0.0, 1.0);
-            if fade > 0.01 {
-                d.text(row, area.x, baseline, SIZE, Weight::Bold, if bright { 1.0 } else { 0.32 } * fade);
-            }
-            y += ROW;
+    let space = |d: &mut Draw, size: f32| d.fonts.measure(" ", size, Weight::Bold);
+    for (i, near, size, rows) in &blocks {
+        let (i, size) = (*i, *size);
+        let row_h = size * 1.25;
+        let now = Some(i) == cur;
+        let past = cur.is_some_and(|c| i < c);
+        let fade_at = |y: f32| ((y - area.y) / 24.0).clamp(0.0, 1.0) * ((area.bottom() - (y + row_h)) / 28.0).clamp(0.0, 1.0);
+        if *near > 0.05 {
+            let mark = R::new(area.x - 14.0, y + 2.0, 3.0, rows.len() as f32 * row_h - 2.0);
+            d.cv.squircle(mark, 1.5, color(d.pal.accent, near * fade_at(y)), None);
         }
-        y += GAP;
+        // How far into the sung line we are; its words light up one by one.
+        let sung = if now {
+            let start = lines[i].0;
+            let end = lines.get(i + 1).map_or(start + 4000, |l| l.0);
+            ((pos - start) as f32 / (end - start).max(1) as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let total = rows.iter().map(|r| r.chars().count() + 1).sum::<usize>().max(1) as f32;
+        let mut done = 0usize;
+        let mut ry = y;
+        for row in rows {
+            let fade = fade_at(ry);
+            let baseline = ry + size * 0.95;
+            if fade > 0.01 && now {
+                let mut x = area.x;
+                for word in row.split(' ') {
+                    let lit = (done as f32 / total) < sung;
+                    x += d.text(word, x, baseline, size, Weight::Bold, if lit { 1.0 } else { 0.45 } * fade) + space(d, size);
+                    done += word.chars().count() + 1;
+                }
+            } else if fade > 0.01 {
+                d.text(row, area.x, baseline, size, Weight::Bold, if past { 0.22 } else { 0.42 } * fade);
+            }
+            ry += row_h;
+        }
+        y += height(size, rows.len());
         if y > area.bottom() + 10.0 {
             break;
         }
@@ -3940,7 +3984,7 @@ fn calendar_month(by: i32) -> (i32, u32) {
     tools::shift(today.year, today.month, by)
 }
 
-/// How this computer is doing, and what can be done with it.
+/// How this computer is doing (its controls are on the Controls page).
 fn draw_status(d: &mut Draw, body: R, s: &Stats) {
     tabs(d, body, Page::Status);
     let part = |v: Option<(u64, u64)>| v.filter(|(_, t)| *t > 0).map(|(u, t)| u as f32 / t as f32);
@@ -3971,24 +4015,10 @@ fn draw_status(d: &mut Draw, body: R, s: &Stats) {
             d.cv.text_centered(d.fonts, &sub, c.0, c.1 + 61.0, 11.0, Weight::Regular, d.pal.fg, 0.5);
         }
     }
-    let mut acts = vec![
-        (Icon::Screenshot, t("Captura", "Screenshot"), Act::Pc("shot")),
-        (Icon::Sync, t("Sincronizar", "Sync"), Act::PcTool("sync")),
-        (Icon::Sleep, t("Suspender", "Sleep"), Act::Pc("sleep")),
-        (Icon::Lock, t("Bloquear", "Lock"), Act::Pc("lock")),
-    ];
-    if cfg!(windows) {
-        acts.insert(0, (Icon::Settings, t("Ajustes", "Settings"), Act::PcTool("settings")));
-    }
-    let slot = (body.w - 2.0 * PAD) / acts.len() as f32;
-    for (i, (ic, name, act)) in acts.into_iter().enumerate() {
-        let cx = body.x + PAD + slot * (i as f32 + 0.5);
-        d.round((cx, body.bottom() - 54.0), 40.0, ic, act, None, d.pal.fg);
-        d.cv.text_centered(d.fonts, name, cx, body.bottom() - 18.0, 11.0, Weight::Medium, d.pal.fg, 0.7);
-    }
 }
 
-/// The month, Monday first and today filled; beside it, the focus timer.
+/// The month as square day tiles, Monday first: the week that holds today on a band, today filled, the days gone dimmed.
+/// Beside it, the focus timer.
 fn draw_agenda(d: &mut Draw, body: R, by: i32, f: &Focus) {
     tabs(d, body, Page::Calendar);
     let (today, ..) = tools::now();
@@ -3996,25 +4026,31 @@ fn draw_agenda(d: &mut Draw, body: R, by: i32, f: &Focus) {
     let (fg, top) = (d.pal.fg, body.y + TAB_H);
     let cal = R::new(body.x + PAD, top, CAL_W - PAD, 0.0);
     let col = cal.w / 7.0;
-    d.text(&tools::month_title(year, month), cal.x + col * 0.5 - 5.0, top + 18.0, 14.5, Weight::Bold, 1.0);
+    d.text(&tools::month_title(year, month), cal.x + 4.0, top + 18.0, 14.5, Weight::Bold, 1.0);
     d.round((cal.right() - col * 0.5, top + 13.0), 26.0, Icon::Forward, Act::Month(1), None, fg);
     d.round((cal.right() - col * 0.5 - 32.0, top + 13.0), 26.0, Icon::Back, Act::Month(-1), None, fg);
     if by != 0 {
         d.round((cal.right() - col * 0.5 - 64.0, top + 13.0), 26.0, Icon::Calendar, Act::Month(0), None, fg);
     }
     for (i, l) in tools::day_letters().into_iter().enumerate() {
-        d.cv.text_centered(d.fonts, l, cal.x + col * (i as f32 + 0.5), top + 46.0, 11.5, Weight::Medium, fg, 0.45);
+        d.cv.text_centered(d.fonts, l, cal.x + col * (i as f32 + 0.5), top + 46.0, 10.5, Weight::Bold, fg, 0.38);
     }
     let first = tools::weekday(tools::Date { year, month, day: 1 });
+    let row_y = |at: u32| top + 68.0 + 32.0 * (at / 7) as f32;
+    if by == 0 {
+        let cy = row_y(first + today.day - 1);
+        d.cv.squircle(R::new(cal.x + 2.0, cy - 14.0, cal.w - 4.0, 28.0), 10.0, color(fg, 0.07), None);
+    }
     for day in 1..=tools::days_in(year, month) {
         let at = first + day - 1;
-        let (cx, cy) = (cal.x + col * ((at % 7) as f32 + 0.5), top + 68.0 + 32.0 * (at / 7) as f32);
+        let (cx, cy) = (cal.x + col * ((at % 7) as f32 + 0.5), row_y(at));
         let now = by == 0 && day == today.day;
+        let gone = by < 0 || (by == 0 && day < today.day);
         if now {
-            d.cv.circle(cx, cy, 14.0, color(d.pal.accent, 1.0), None);
+            d.cv.squircle(R::new(cx - 15.0, cy - 13.0, 30.0, 26.0), 9.0, color(d.pal.accent, 1.0), None);
         }
         let c = if now { d.pal.on_accent } else { fg };
-        let a = if now { 1.0 } else if at % 7 >= 5 { 0.5 } else { 0.9 };
+        let a = if now { 1.0 } else if gone { 0.3 } else if at % 7 >= 5 { 0.55 } else { 0.92 };
         d.cv.text_centered(d.fonts, &day.to_string(), cx, cy + 4.7, 13.0, if now { Weight::Bold } else { Weight::Medium }, c, a);
     }
     let x = body.x + CAL_W + 14.0;
@@ -4022,31 +4058,50 @@ fn draw_agenda(d: &mut Draw, body: R, by: i32, f: &Focus) {
     draw_focus(d, R::new(x, top, body.right() - PAD - x, body.bottom() - top), f);
 }
 
-/// The focus timer: what is left in a ring, and its buttons.
+/// The focus timer: what is left in big digits over a row of ticks that go out one by one, the length as three
+/// round keys, and one wide start/pause button beside reset and skip.
 fn draw_focus(d: &mut Draw, r: R, f: &Focus) {
     let now = Instant::now();
-    let c = (r.cx(), r.y + 56.0);
-    let (tint, rad) = (if f.on_break { SUCCESS } else { d.pal.accent }, 50.0);
-    d.cv.ring(c.0, c.1, rad, color(d.pal.fg, 0.14), 6.0, None);
-    let gone = f.fraction(now);
-    if gone < 0.999 {
-        if let Some(p) = airdrop::arc(c, rad, -std::f32::consts::FRAC_PI_2 + gone * std::f32::consts::TAU, ((1.0 - gone) * std::f32::consts::TAU).max(0.02)) {
-            d.cv.stroke_path(&p, color(tint, 1.0), 6.0, None);
-        }
+    let tint = if f.on_break { SUCCESS } else { d.pal.accent };
+    let (fg, on, chip) = (d.pal.fg, d.pal.on_accent, d.pal.chip);
+    let sub = if f.on_break { t("Descanso", "Break") } else if !f.running() && f.begun() { t("En pausa", "Paused") } else { t("Enfoque", "Focus") };
+    d.cv.circle(r.x + 4.0, r.y + 14.0, 3.5, color(tint, if f.running() { 1.0 } else { 0.45 }), None);
+    d.text(sub, r.x + 14.0, r.y + 18.5, 12.0, Weight::Medium, 0.62);
+    d.text(&tools::clock_text(f.left(now)), r.x - 1.0, r.y + 62.0, 38.0, Weight::Bold, 1.0);
+    let left = 1.0 - f.fraction(now);
+    let (n, gap) = (24, 3.0);
+    let w = (r.w - gap * (n - 1) as f32) / n as f32;
+    for i in 0..n {
+        let k = (left * n as f32 - i as f32).clamp(0.0, 1.0);
+        let h = 8.0 + 12.0 * k;
+        let tick = R::new(r.x + i as f32 * (w + gap), r.y + 94.0 - h, w, h);
+        d.cv.squircle(tick, w / 2.0, color(mix(fg, tint, k), 0.16 + 0.84 * k), None);
     }
-    d.cv.text_centered(d.fonts, &tools::clock_text(f.left(now)), c.0, c.1 + 5.0, 22.0, Weight::Bold, d.pal.fg, 1.0);
-    let sub = if f.on_break { t("Descanso", "Break") } else if !f.running() && f.begun() { t("En pausa", "Paused") } else { "Pomodoro" };
-    d.cv.text_centered(d.fonts, sub, c.0, c.1 + 22.0, 10.5, Weight::Medium, d.pal.fg, 0.55);
-    let (fg, accent, on, chip) = (d.pal.fg, d.pal.accent, d.pal.on_accent, d.pal.chip);
-    let w = (r.w - 12.0) / 3.0;
     for (i, m) in tools::WORK.into_iter().enumerate() {
-        let (bg, ink) = if m == f.minutes { (mix(chip, accent, 0.45), fg) } else { (chip, fg) };
-        d.pill(R::new(r.x + i as f32 * (w + 6.0), r.y + 116.0, w, 26.0), &format!("{m} min"), Act::FocusSet(m), bg, ink);
+        let (cx, cy) = (r.x + 17.0 + i as f32 * 44.0, r.y + 126.0);
+        let key = R::new(cx - 17.0, cy - 17.0, 34.0, 34.0);
+        let sel = m == f.minutes;
+        let fill = if d.is_down(key) { mix(chip, fg, 0.28) } else if d.hot(key) { mix(chip, fg, 0.14) } else { chip };
+        d.cv.circle(cx, cy, 17.0, color(fill, 1.0), None);
+        if sel {
+            d.cv.ring(cx, cy, 15.5, color(tint, 1.0), 2.0, None);
+        }
+        d.cv.text_centered(d.fonts, &m.to_string(), cx, cy + 4.6, 13.0, if sel { Weight::Bold } else { Weight::Medium }, fg, if sel { 1.0 } else { 0.75 });
+        d.add(key, Act::FocusSet(m));
     }
+    d.text("min", r.x + 3.0 * 44.0 + 2.0, r.y + 130.5, 12.0, Weight::Medium, 0.45);
     let y = r.y + 173.0;
-    d.round((c.0 - 48.0, y), 34.0, Icon::Reset, Act::FocusReset, None, fg);
-    d.round((c.0, y), 42.0, if f.running() { Icon::Pause } else { Icon::Play }, Act::FocusToggle, Some(accent), on);
-    d.round((c.0 + 48.0, y), 34.0, Icon::Next, Act::FocusSkip, None, fg);
+    let go = R::new(r.x, y - 20.0, (r.w - 88.0).max(80.0), 40.0);
+    let fill = if d.is_down(go) { mix(tint, fg, 0.28) } else if d.hot(go) { mix(tint, fg, 0.14) } else { tint };
+    d.cv.squircle(go, 20.0, color(fill, 1.0), None);
+    let label = if f.running() { t("Pausar", "Pause") } else if f.begun() { t("Seguir", "Resume") } else { t("Empezar", "Start") };
+    let lw = d.fonts.measure(label, 13.0, Weight::Bold);
+    let x = go.cx() - (lw + 22.0) / 2.0;
+    icon(d.cv, if f.running() { Icon::Pause } else { Icon::Play }, x + 8.0, y, 16.0, color(on, 1.0), None);
+    d.cv.text(d.fonts, label, x + 22.0, y + 4.6, 13.0, Weight::Bold, on, 1.0);
+    d.add(go, Act::FocusToggle);
+    d.round((r.right() - 62.0, y), 36.0, Icon::Reset, Act::FocusReset, Some(chip), fg);
+    d.round((r.right() - 18.0, y), 36.0, Icon::Next, Act::FocusSkip, Some(chip), fg);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5761,7 +5816,7 @@ mod tests {
     fn gallery_pc() {
         let Ok(dir) = std::env::var("ISLAND_PNG_DIR") else { return };
         for form in ["notch", "dock", "peek"] {
-            for name in ["home", "phone", "controls", "status", "calendar", "notifs", "rest", "live"] {
+            for name in ["home", "phone", "controls", "status", "calendar", "notifs", "rest", "live", "player", "lyrics"] {
                 let mut i = island();
                 i.cfg.form = form.into();
                 i.set_pc_state(PcState { wifi: Some(true), bt: Some(true), night: Some(false), brightness: Some(0.7) });
@@ -5781,6 +5836,18 @@ mod tests {
                     "calendar" => Some(Page::Calendar),
                     "status" => Some(Page::Status),
                     "notifs" => Some(Page::Notifs),
+                    "player" | "lyrics" => {
+                        i.model.pc_media = Some(super::super::model::Media {
+                            title: "Canción de prueba".into(), artist: "Artista".into(), app: "Spotify".into(), approved_source: true,
+                            playing: true, position_ms: 61_000, duration_ms: 214_000, speed: 1.0, at: Some(Instant::now()),
+                            ..Default::default()
+                        });
+                        i.set_lyrics_pref(name == "lyrics");
+                        let words = ["Primera línea que ya pasó", "La línea que suena ahora mismo en la canción", "La que viene después", "Y otra más abajo", "Hasta el final"];
+                        let lines = words.iter().enumerate().map(|(n, w)| (50_000 + 8_000 * n as i64, w.to_string())).collect();
+                        i.set_lyrics("Canción de prueba|Artista".into(), Some(lines));
+                        Some(Page::Player)
+                    }
                     _ => None,
                 };
                 if let Some(p) = page {
@@ -5857,15 +5924,17 @@ mod tests {
     #[test]
     fn incidental_audio_never_wakes_the_island_and_clears_a_previous_track() {
         let mut i = island();
-        for app in ["WhatsApp.exe", "TikTok", "Chrome", "unknown"] {
+        // Browsers do show now (their page is checked where the session is read): a short clip in one does not.
+        for (app, title) in [("WhatsApp.exe", "Voice note"), ("TikTok", "Clip"), ("unknown", "Sound"), ("Chrome", "Prank #shorts")] {
             i.model.pc_media = Some(super::super::model::Media {
-                app: app.into(), title: "YouTube Spotify voice note".into(), playing: true, ..Default::default()
+                app: app.into(), title: title.into(), playing: true, ..Default::default()
             });
             run(&mut i, 0.1);
             assert_eq!(i.live(), None, "{app}");
             assert!(i.media_line().is_none(), "{app}");
         }
-        i.model.pc_media.as_mut().unwrap().app = "Spotify".into();
+        let m = i.model.pc_media.as_mut().unwrap();
+        (m.app, m.title) = ("Spotify".into(), "Song".into());
         run(&mut i, 0.1);
         assert_eq!(i.live(), Some(Live::Media));
         i.model.pc_media.as_mut().unwrap().app = "WhatsApp".into();
@@ -7042,6 +7111,37 @@ mod tests {
         run(&mut i, 0.5);
         assert_eq!(i.want, View::Note);
         assert_eq!(i.model.notifs.len(), 1);
+    }
+
+    #[test]
+    fn a_reply_and_mark_read_go_to_the_phone_that_sent_the_notification() {
+        let mut i = island();
+        with_phone(&mut i);
+        let from = |i: &mut Island, peer: &str| {
+            let n = i.model.feed(&Event::Message { peer_id: peer.into(), kind: "pb.x.notif.posted".into(), body: json!({"key":"k","app":"Chat","title":"Ana","text":peer,"replyable":true,"markable":true}) });
+            i.notices(n);
+        };
+        from(&mut i, "b");
+        i.take_cmds();
+        i.act(Act::NotifRead("k".into()));
+        assert!(i.take_cmds().contains(&Cmd::NotifRead { key: "k".into(), peer: Some("b".into()) }));
+        i.act(Act::NotifReply("k".into()));
+        // Another phone takes the row over while the answer is being written: it still goes to the first.
+        from(&mut i, "c");
+        i.ui.reply_text = "ok".into();
+        i.act(Act::SendReply("k".into()));
+        assert!(i.take_cmds().contains(&Cmd::NotifReply { key: "k".into(), peer: Some("b".into()), text: "ok".into() }));
+    }
+
+    #[test]
+    fn a_phone_key_that_looks_like_windows_dismisses_nothing_there() {
+        let mut i = island();
+        with_phone(&mut i);
+        post(&mut i, "win:7", "hola");
+        i.take_cmds();
+        i.drop_notif("win:7");
+        assert!(i.model.notifs.is_empty());
+        assert!(!i.take_cmds().iter().any(|c| matches!(c, Cmd::WinDismiss(_))));
     }
 
     #[test]

@@ -176,7 +176,8 @@ Future<File> updateFile(UpdateAsset a, UpdateKind k) async {
   if (k == UpdateKind.appImage) {
     return File('${Platform.environment['APPIMAGE']}.update');
   }
-  final dir = Directory('${(await getTemporaryDirectory()).path}/alero-update');
+  // Not the temporary folder: on Linux that is the shared /tmp, where another user could swap the package.
+  final dir = Directory('${(await getApplicationCacheDirectory()).path}/alero-update');
   dir.createSync(recursive: true);
   return File('${dir.path}/${a.name}');
 }

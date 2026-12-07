@@ -60,6 +60,14 @@ def spanish_readme(text, previous_version, version, title):
     return text
 
 
+def english_readme(text):
+    """Replace the private release guide, which is excluded from the public snapshot."""
+    return re.sub(r'Development(?:, checks and builds run| and checks run).*?(?=\n## Signing)',
+                  'Development and tests take place in a private repository. Packages are built and signed '
+                  "by this repository's release workflow when a version tag is pushed, and are published "
+                  'as a draft release that is tested before it is made public.\n', text, flags=re.S)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--commit', default='origin/main', help='Private commit to publish (default: origin/main)')
@@ -103,10 +111,7 @@ def main():
     spanish = spanish_readme(spanish, previous_version, version, title)
     (public / 'README.md').write_text(spanish, encoding='utf-8', newline='\n')
     english = run('git', 'show', f'{sha}:README.md', cwd=root)
-    english = re.sub(r'Development, checks and builds run.*?(?=\n## Signing)',
-                     'Development and tests take place in a private repository. Packages are built and signed '
-                     "by this repository's release workflow when a version tag is pushed, and are published "
-                     'as a draft release that is tested before it is made public.\n', english, flags=re.S)
+    english = english_readme(english)
     (public / 'README.en.md').write_text(english + '\n', encoding='utf-8', newline='\n')
     run('git', 'add', '--all', cwd=public)
     # ZIP extraction on Windows does not preserve Git executable bits.

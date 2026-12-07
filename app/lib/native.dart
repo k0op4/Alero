@@ -190,6 +190,7 @@ class Native {
     'docm', 'dotm', 'xlsm', 'xltm', 'xlam', 'pptm', 'potm', 'ppam', 'ppsm', 'sldm', 'theme', 'themepack',
     'deskthemepack', 'rdp', 'appinstaller', 'jnlp', 'iqy', 'slk', 'psc1', 'ps1xml', 'psd1', 'shs', 'mht',
     'mhtml', 'xbap', 'vsto', 'mcl', 'mof', 'wsb',
+    'pyz', 'pyzw', 'msu', 'appcontent-ms', 'accde', 'ade', 'flatpak',
     // The text after the last dot of the file name itself (folders may contain dots).
   }.contains(path.split(RegExp(r'[\\/]')).last.split('.').last.toLowerCase());
 

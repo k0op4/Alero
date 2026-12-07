@@ -82,9 +82,12 @@ object Phone {
                     // The call log belongs to the Calls switch, contacts to Calls or SMS: the Android
                     // permission alone outlives the owner turning the switch off.
                     "pb.x.phone.calllog.request" -> if (!Prefs.calls(ctx)) "not_allowed" else { Thread { Bridge.sendTo(peer, "pb.x.phone.calllog", calls()) }.start(); return@post }
-                    "pb.x.phone.icons" -> { val pkgs = b.optJSONArray("pkgs") ?: JSONArray(); Thread { icons(peer, pkgs) }.start(); return@post }
+                    // Asked for what is playing, which only notification access shows.
+                    "pb.x.phone.icons" -> if (!NotifListener.enabled(ctx)) return@post else { val pkgs = b.optJSONArray("pkgs") ?: JSONArray(); Thread { icons(peer, pkgs) }.start(); return@post }
                     "pb.x.phone.contacts" -> if (!Prefs.calls(ctx) && !Prefs.sms(ctx)) "not_allowed" else { val q = b.optString("q"); Thread { Bridge.sendTo(peer, "pb.x.phone.contacts.result", contacts(q)) }.start(); return@post }
-                    else -> "unknown"
+                    // The state, the error and the results are what phones broadcast to every peer. Answering those to
+                    // another phone made two phones trade errors for ever ("El teléfono no pudo hacerlo" on each).
+                    else -> return@post
                 }
             } catch (_: SecurityException) { "no_permission" } catch (_: Exception) { "failed" }
             if (error != null) Bridge.sendTo(peer, "pb.x.phone.error", JSONObject().put("kind", kind).put("error", error))

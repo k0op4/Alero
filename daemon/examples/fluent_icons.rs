@@ -53,6 +53,7 @@ const ICONS: &[(&str, &str)] = &[
     ("NIGHT", "weather_sunny_low"),
     ("BRIGHTNESS", "brightness_high"),
     ("SYNC", "arrow_sync"),
+    ("SWAP", "arrow_swap"),
     ("BROOM", "broom"),
     ("FORWARD", "chevron_right"),
     ("RESET", "arrow_reset"),

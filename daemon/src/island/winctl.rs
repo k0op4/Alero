@@ -454,6 +454,11 @@ mod sys {
     pub fn open_settings(page: &str) -> bool {
         (page.is_empty() || valid_page(page)) && shell_open(&format!("ms-settings:{page}"))
     }
+
+    /// Windows' own snipping overlay: what Win + Shift + S opens (pick an area, it goes to the clipboard).
+    pub fn open_snip() -> bool {
+        shell_open("ms-screenclip:")
+    }
 }
 
 #[cfg(not(windows))]
@@ -493,10 +498,13 @@ mod sys {
     pub fn open_settings(_: &str) -> bool {
         false
     }
+    pub fn open_snip() -> bool {
+        false
+    }
 }
 
 #[allow(unused_imports)] // until the island uses them
-pub use sys::{clear_notifications, notifications, open_app, open_center, open_settings, read, remove_notification, set_bt, set_brightness, set_night, set_wifi};
+pub use sys::{clear_notifications, notifications, open_app, open_center, open_settings, open_snip, read, remove_notification, set_bt, set_brightness, set_night, set_wifi};
 
 #[cfg(test)]
 mod tests {

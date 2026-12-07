@@ -92,9 +92,36 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
         _left = true;
         return;
       }
+      _closeDialogs();
       _lock();
       if (mounted) setState(() {});
     }
+  }
+
+  /// The vault's open dialogs: they show or can export what was decrypted, so they go when it locks.
+  final _dialogs = <Route<Object?>>{};
+
+  Future<T?> _dialog<T>(WidgetBuilder builder) async {
+    Route<Object?>? route;
+    try {
+      return await showAleroDialog<T>(
+        context: context,
+        builder: (ctx) {
+          _dialogs.add(route = ModalRoute.of(ctx)!);
+          return builder(ctx);
+        },
+      );
+    } finally {
+      _dialogs.remove(route);
+    }
+  }
+
+  /// Removed, not popped: no closing animation showing the contents on the way back. Not from [dispose].
+  void _closeDialogs() {
+    for (final r in _dialogs.toList()) {
+      if (r.isActive) r.navigator?.removeRoute(r);
+    }
+    _dialogs.clear();
   }
 
   void _lock() {
@@ -188,6 +215,7 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) {
+        if (_left) _closeDialogs();
         setState(() {
           _busy = false;
           if (_left) _lock();
@@ -201,9 +229,8 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
     final title = TextEditingController(text: existing?.name ?? '');
     final body = TextEditingController(text: existing?.data ?? '');
     try {
-      final save = await showAleroDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
+      final save = await _dialog<bool>(
+        (ctx) => AlertDialog(
           title: Text(
             existing == null ? 'Nueva nota cifrada' : 'Editar nota cifrada',
           ),
@@ -352,9 +379,8 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
   );
 
   Future<bool> _confirmMove(List<Picked> picked) async =>
-      await showAleroDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
+      await _dialog<bool>(
+        (ctx) => AlertDialog(
           title: Text(
             picked.length == 1
                 ? 'Mover a la bóveda'
@@ -380,9 +406,8 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
       false;
 
   Future<void> _export(VaultEntry entry) async {
-    final confirmed = await showAleroDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
+    final confirmed = await _dialog<bool>(
+      (ctx) => AlertDialog(
         title: const Text('Exportar sin cifrado'),
         content: const Text(
           'El archivo exportado se guardará fuera de Alero Vault SIN cifrado. '
@@ -400,7 +425,7 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !_unlocked) return;
     await _act(() async {
       final filename = entry.name.replaceAll(RegExp(r'[\\/]'), '_');
       if (entry.isBlob) {
@@ -455,6 +480,7 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
       // said below
     }
     if (!mounted) return;
+    if (how == 'left') _closeDialogs();
     setState(() {
       _busy = false;
       // Left for another app while it played: as if the vault itself had been left.
@@ -464,9 +490,8 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
   }
 
   /// A protected picture is looked at here, decrypted in memory only; nothing is written outside the vault.
-  Future<void> _view(VaultEntry entry, Uint8List bytes) => showAleroDialog<void>(
-    context: context,
-    builder: (ctx) => Dialog(
+  Future<void> _view(VaultEntry entry, Uint8List bytes) => _dialog<void>(
+    (ctx) => Dialog(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -632,9 +657,8 @@ class _VaultScreenState extends State<VaultScreen> with WidgetsBindingObserver {
       : null;
 
   Future<void> _delete(VaultEntry entry) async {
-    final ok = await showAleroDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
+    final ok = await _dialog<bool>(
+      (ctx) => AlertDialog(
         title: const Text('Eliminar de Alero Vault'),
         content: Text(
           tr('¿Eliminar «{}» de este dispositivo? No se puede deshacer.', [

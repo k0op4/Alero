@@ -12,6 +12,7 @@ import 'package:pb_app/ui/explorer.dart';
 import 'package:pb_app/ui/notifications.dart';
 
 import 'v013_test.dart' show TestHub, connected, peer, screen;
+import 'package:pb_app/native.dart';
 
 // A 1x1 PNG.
 const _png =
@@ -213,5 +214,12 @@ void main() {
     expect(await Hub().loadClips(dir.path), isEmpty);
     File('${dir.path}/clips.json').writeAsStringSync('roto');
     expect(await Hub().loadClips(dir.path), isEmpty);
+  });
+
+  test('more types the desktop would run are only shown in their folder', () {
+    for (final e in ['pyz', 'pyzw', 'msu', 'appcontent-ms', 'accde', 'ade', 'flatpak']) {
+      expect(Native.runsCode('x.${e.toUpperCase()}'), isTrue, reason: e);
+    }
+    expect(Native.runsCode('x.pdf'), isFalse);
   });
 }

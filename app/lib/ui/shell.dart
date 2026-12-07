@@ -285,6 +285,12 @@ class _ShellState extends State<Shell>
     setState(() => _section = s);
   }
 
+  /// Switches the device everything is about and shows it.
+  void _pick(String id) {
+    widget.hub.selectPeer(id);
+    _go(Section.home);
+  }
+
   /// Pairing code, incoming-file and share questions appear once each, and close by themselves when the
   /// engine no longer waits for an answer (the other side answered, it timed out, or it was answered by code).
   DialogRoute<bool>? _pairRoute, _offerRoute;
@@ -393,7 +399,10 @@ class _ShellState extends State<Shell>
     listenable: Listenable.merge([hub, hub.sms]),
     builder: (context, _) => LayoutBuilder(
       builder: (context, box) {
-        // Both Windows and Android use this same transition.
+        // The computer always has the side menu: its phone sections do not fit a bottom bar.
+        if (isPhone) {
+          return _narrow(PhoneTabs(section: _section, page: _page()));
+        }
         final page = PageTransitionSwitcher(
           duration: motion(context, Spring.spatial.settle),
           layoutBuilder: (entries) =>
@@ -401,8 +410,7 @@ class _ShellState extends State<Shell>
           transitionBuilder: orionTabTransition,
           child: KeyedSubtree(key: ValueKey(_section), child: _page()),
         );
-        // The computer always has the side menu: its phone sections do not fit a bottom bar.
-        return isPhone ? _narrow(page) : _wide(page);
+        return _wide(page);
       },
     ),
   );
@@ -511,18 +519,21 @@ class _ShellState extends State<Shell>
               child: AnimatedSwitcher(
                 duration: QollqeMotion.micro(context, Fluent.d167),
                 child: o < .5
-                    ? IconButton(
-                        key: const ValueKey('icon'),
-                        icon: BrandMark(
-                          online.isEmpty
-                              ? ''
-                              : _PhoneChip._maker(hub, online.first.id),
-                          online: online.isNotEmpty,
-                          size: 28,
-                        ),
-                        onPressed: () => _go(Section.devices),
-                        tooltip: tx('Dispositivos'),
-                      )
+                    ? (online.length > 1
+                          ? _DeviceMenu(
+                              key: const ValueKey('icon'),
+                              online,
+                              hub,
+                              folded: true,
+                              onPick: _pick,
+                              onManage: () => _go(Section.devices),
+                            )
+                          : IconButton(
+                              key: const ValueKey('icon'),
+                              icon: _deviceIcon(hub, online.firstOrNull),
+                              onPressed: () => _go(Section.devices),
+                              tooltip: tx('Dispositivos'),
+                            ))
                     // Laid out at the open menu's width and clipped: while it fades out the menu is already
                     // narrower, and squeezing it overflowed the row.
                     : UnconstrainedBox(
@@ -532,11 +543,18 @@ class _ShellState extends State<Shell>
                         clipBehavior: Clip.hardEdge,
                         child: SizedBox(
                           width: _menuOpen - 16,
-                          child: _PhoneChip(
-                            online,
-                            hub,
-                            onTap: () => _go(Section.devices),
-                          ),
+                          child: online.length > 1
+                              ? _DeviceMenu(
+                                  online,
+                                  hub,
+                                  onPick: _pick,
+                                  onManage: () => _go(Section.devices),
+                                )
+                              : _PhoneChip(
+                                  online,
+                                  hub,
+                                  onTap: () => _go(Section.devices),
+                                ),
                         ),
                       ),
               ),
@@ -620,6 +638,81 @@ class _ShellState extends State<Shell>
       ),
     ),
   );
+}
+
+/// The phone's few tabs stay built once seen: building a whole page took 70 to 110 ms on a 2 GB phone, a stall at
+/// every tap of the bar. The page arriving fades in over the one leaving (one layer for the GPU, not two), which
+/// then hides; hidden pages keep their state and scroll, run no animations and are not rebuilt until shown again.
+@visibleForTesting
+class PhoneTabs extends StatefulWidget {
+  const PhoneTabs({super.key, required this.section, required this.page});
+  final Section section;
+  final Widget page;
+
+  @override
+  State<PhoneTabs> createState() => _PhoneTabsState();
+}
+
+class _PhoneTabsState extends State<PhoneTabs>
+    with SingleTickerProviderStateMixin {
+  final _pages = <Section, Widget>{};
+  late final _fade = AnimationController(vsync: this, value: 1);
+  Section? _leaving;
+
+  @override
+  void didUpdateWidget(PhoneTabs old) {
+    super.didUpdateWidget(old);
+    if (old.section == widget.section) return;
+    _leaving = old.section;
+    _fade
+      ..duration = motion(context, Spring.spatial.settle)
+      ..forward(from: 0).whenComplete(() {
+        if (mounted) setState(() => _leaving = null);
+      });
+  }
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _pages[widget.section] = widget.page;
+    final arriving = _fade.drive(
+      CurveTween(curve: const Interval(.15, 1, curve: Curves.easeOutCubic)),
+    );
+    // The one shown is painted last, on top of the one leaving; keys move pages without building them again.
+    final order = [
+      ..._pages.keys.where((s) => s != widget.section),
+      widget.section,
+    ];
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (final s in order)
+          KeyedSubtree(
+            key: ValueKey(s),
+            child: TickerMode(
+              enabled: s == widget.section,
+              child: Offstage(
+                offstage: s != widget.section && s != _leaving,
+                child: IgnorePointer(
+                  ignoring: s != widget.section,
+                  child: FadeTransition(
+                    opacity: s == widget.section
+                        ? arriving
+                        : kAlwaysCompleteAnimation,
+                    child: RepaintBoundary(child: _pages[s]!),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 /// Sidebar destination: a full-width pill with icon and label on one line, so they line up exactly.
@@ -826,7 +919,104 @@ class _NavItem extends StatelessWidget {
   }
 }
 
-/// "Mi teléfono" from the concept: who is connected; one tap to Devices.
+/// The device's own picture: the back cover of the exact model, or a plain phone or computer icon.
+Widget _deviceIcon(Hub hub, pb.Peer? p) => SizedBox(
+  width: 28,
+  height: 36,
+  child: Center(
+    child: p == null || hub.info[p.id]?.phone == false
+        ? const Icon(FluentIcons.phone_desktop_24_regular, size: 22)
+        : PhoneCover(hub.look[p.id], p.name),
+  ),
+);
+
+String _deviceName(Hub hub, pb.Peer p) => hub.look[p.id]?.name ?? p.name;
+
+/// "Conectado · 82 %": the battery only when the device reports it.
+String _deviceStatus(Hub hub, pb.Peer p) {
+  final battery = hub.info[p.id]?.battery ?? -1;
+  return [tx('Conectado'), if (battery >= 0) '$battery %'].join(' · ');
+}
+
+/// One device: picture, name, status and what a tap does ([trailing]).
+class _DeviceRow extends StatelessWidget {
+  const _DeviceRow(
+    this.hub,
+    this.peer, {
+    this.onTap,
+    this.trailing,
+  });
+  final Hub hub;
+  final pb.Peer? peer;
+  final VoidCallback? onTap;
+  final IconData? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    final p = peer;
+    final name = p == null ? tx('Sin conexión') : _deviceName(hub, p);
+    final status = p == null
+        ? tx('Conectar un dispositivo')
+        : _deviceStatus(hub, p);
+    final fg = s.onSurface;
+    return Semantics(
+      button: true,
+      label: '$name · $status',
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(Radii.tile),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Radii.tile),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(6, 6, 8, 6),
+            child: ExcludeSemantics(
+              child: Row(
+                children: [
+                  _deviceIcon(hub, p),
+                  const SizedBox(width: Gap.s),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.labelLarge?.copyWith(color: fg),
+                        ),
+                        Text(
+                          status,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.labelSmall?.copyWith(
+                            color: s.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (trailing != null) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      trailing,
+                      size: 18,
+                      color: s.onSurfaceVariant,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One device or none: who it is; one tap to Devices.
 class _PhoneChip extends StatelessWidget {
   const _PhoneChip(this.online, this.hub, {required this.onTap});
   final List<pb.Peer> online;
@@ -834,222 +1024,108 @@ class _PhoneChip extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).colorScheme.surfaceContainerHigh,
+    borderRadius: BorderRadius.circular(Radii.tile),
+    child: _DeviceRow(
+      hub,
+      online.firstOrNull,
+      onTap: onTap,
+      trailing: FluentIcons.chevron_right_24_regular,
+    ),
+  );
+}
+
+/// Two or more connected: only the device in use, as a card (or its icon with the count, folded). A tap opens
+/// the others in a floating menu, so the side menu stays the same height with two devices or six.
+class _DeviceMenu extends StatelessWidget {
+  const _DeviceMenu(
+    this.online,
+    this.hub, {
+    super.key,
+    required this.onPick,
+    required this.onManage,
+    this.folded = false,
+  });
+  final List<pb.Peer> online;
+  final Hub hub;
+  final void Function(String id) onPick;
+  final VoidCallback onManage;
+  final bool folded;
+
+  @override
   Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
-    final peer = online.firstOrNull;
-    final look = peer == null ? null : hub.look[peer.id];
-    final name = peer == null ? null : look?.name ?? peer.name;
-    final status = online.isEmpty
-        ? tx('Ningún dispositivo conectado.')
-        : (online.length == 1
-              ? '$name · ${tx('Conectado')}'
-              : tr('{} conectados', [online.length]));
-    // Only the maker's mark here: the big picture of the phone, with its wallpaper, is on Inicio.
-    return Tooltip(
-      message: status,
-      child: Semantics(
-        button: true,
-        label: status,
-        child: Material(
-          color: s.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(Radii.tile),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(Radii.tile),
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.all(Gap.s),
-              child: ExcludeSemantics(
-                child: Row(
-                  children: [
-                    BrandMark(
-                      peer == null ? '' : _maker(hub, peer.id),
-                      online: peer != null,
+    final t = Theme.of(context).textTheme;
+    final active = mainPeer(hub);
+    final menu = PopupMenuButton<String>(
+      tooltip: tx('Cambiar de dispositivo'),
+      borderRadius: BorderRadius.circular(Radii.tile),
+      constraints: const BoxConstraints(minWidth: _menuOpen - 16),
+      // The empty value is the last entry: every device has an id.
+      onSelected: (id) => id.isEmpty ? onManage() : onPick(id),
+      itemBuilder: (_) => [
+        for (final p in online)
+          PopupMenuItem(
+            value: p.id,
+            child: Semantics(
+              selected: p.id == active?.id,
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 24,
+                    child: p.id == active?.id
+                        ? Icon(
+                            FluentIcons.checkmark_24_regular,
+                            size: 18,
+                            color: s.primary,
+                          )
+                        : null,
+                  ),
+                  _deviceIcon(hub, p),
+                  const SizedBox(width: Gap.s),
+                  Expanded(
+                    child: Text(
+                      _deviceName(hub, p),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(width: Gap.s + 2),
-                    Expanded(
-                      child: Text(
-                        peer == null
-                            ? 'Sin conexión'
-                            : (online.length == 1
-                                  ? name!
-                                  : tr('{} conectados', [online.length])),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          color: peer == null
-                              ? s.onSurfaceVariant
-                              : s.onSurface,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      FluentIcons.chevron_right_24_regular,
-                      size: 20,
-                      color: s.onSurfaceVariant,
+                  ),
+                  if ((hub.info[p.id]?.battery ?? -1) >= 0) ...[
+                    const SizedBox(width: Gap.s),
+                    Text(
+                      '${hub.info[p.id]!.battery} %',
+                      style: t.labelSmall?.copyWith(color: s.onSurfaceVariant),
                     ),
                   ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  static String _maker(Hub hub, String id) {
-    final i = hub.info[id];
-    if (i == null) return '';
-    return i.manufacturer.isNotEmpty ? i.manufacturer : i.phoneId.brand;
-  }
-}
-
-/// The maker of a phone as a round mark (its initial, in the maker's own color when known) with a dot that says
-/// it is connected. Without a maker, the plain phone icon.
-class BrandMark extends StatelessWidget {
-  const BrandMark(this.maker, {super.key, this.online = false, this.size = 32});
-  final String maker;
-  final bool online;
-  final double size;
-
-  static const _colors = {
-    'google': Color(0xFF4285F4),
-    'samsung': Color(0xFF1428A0),
-    'xiaomi': Color(0xFFFF6900),
-    'redmi': Color(0xFFFF6900),
-    'poco': Color(0xFFFFC107),
-    'motorola': Color(0xFF5C92FA),
-    'oneplus': Color(0xFFEB0029),
-    'oppo': Color(0xFF1BA784),
-    'realme': Color(0xFFFFC915),
-    'vivo': Color(0xFF415FFF),
-    'huawei': Color(0xFFCF0A2C),
-    'honor': Color(0xFF00A4E4),
-    'nothing': Color(0xFF111111),
-    'sony': Color(0xFF111111),
-    'nokia': Color(0xFF124191),
-    'asus': Color(0xFF00539B),
-    'fairphone': Color(0xFF3E8F85),
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    final s = Theme.of(context).colorScheme;
-    final key = maker.trim().toLowerCase().split(' ').first;
-    final tint = _colors[key];
-    final letter = maker.trim().isEmpty ? '' : maker.trim()[0].toUpperCase();
-    return SizedBox(
-      width: size + 2,
-      height: size + 2,
-      child: Stack(
-        children: [
-          // Google's phones get the four-color G on white instead of a letter.
-          if (key == 'google')
-            Container(
-              width: size,
-              height: size,
-              padding: EdgeInsets.all(size * .2),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.white,
-                boxShadow: [
-                  BoxShadow(
-                    color: s.shadow.withValues(alpha: .12),
-                    blurRadius: 2,
-                    offset: const Offset(0, .5),
-                  ),
                 ],
               ),
-              child: const CustomPaint(painter: _GoogleG()),
-            )
-          else
-            Container(
-              width: size,
-              height: size,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: tint ?? s.surfaceContainerHighest,
-              ),
-              child: letter.isEmpty
-                  ? Icon(FluentIcons.phone_24_regular, size: size * .55)
-                  : Text(
-                      letter,
-                      style: TextStyle(
-                        fontSize: size * .52,
-                        fontWeight: FontWeight.w700,
-                        height: 1,
-                        color: tint == null
-                            ? s.onSurface
-                            : (ThemeData.estimateBrightnessForColor(tint) ==
-                                      Brightness.dark
-                                  ? Colors.white
-                                  : Colors.black),
-                      ),
-                    ),
-            ),
-          Positioned(
-            right: 0,
-            bottom: 0,
-            child: AnimatedOpacity(
-              opacity: online ? 1 : 0,
-              duration: QollqeMotion.micro(context, Fluent.d167),
-              child: Container(
-                width: size * .3,
-                height: size * .3,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: context.pal.signal,
-                  border: Border.all(color: s.surfaceContainerHigh, width: 2),
-                ),
-              ),
             ),
           ),
-        ],
-      ),
+        const PopupMenuDivider(),
+        const PopupMenuItem(value: '', child: Text('Administrar dispositivos')),
+      ],
+      child: folded
+          ? Badge(
+              label: Text('${online.length}'),
+              backgroundColor: s.primary,
+              textColor: s.onPrimary,
+              child: _deviceIcon(hub, active),
+            )
+          : _DeviceRow(
+              hub,
+              active,
+              trailing: FluentIcons.arrow_swap_24_regular,
+            ),
     );
+    return folded
+        ? menu
+        : Material(
+            color: s.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(Radii.tile),
+            child: menu,
+          );
   }
-}
-
-/// The four-color G of Google, drawn as a thick ring cut open at the upper right, with its blue bar.
-class _GoogleG extends CustomPainter {
-  const _GoogleG();
-
-  static const _blue = Color(0xFF4285F4),
-      _green = Color(0xFF34A853),
-      _yellow = Color(0xFFFBBC05),
-      _red = Color(0xFFEA4335);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final d = math.min(size.width, size.height);
-    final w = d * .22;
-    final c = size.center(Offset.zero);
-    final r = (d - w) / 2;
-    final ring = Rect.fromCircle(center: c, radius: r);
-    double deg(double a) => a * math.pi / 180;
-    Paint p(Color color) => Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w;
-    canvas
-      ..drawArc(ring, deg(-42), deg(-100), false, p(_red))
-      ..drawArc(ring, deg(-142), deg(-76), false, p(_yellow))
-      ..drawArc(ring, deg(142), deg(-100), false, p(_green))
-      ..drawArc(ring, deg(42), deg(-42), false, p(_blue))
-      ..drawRect(
-        Rect.fromLTRB(
-          c.dx - w * .05,
-          c.dy - w / 2,
-          c.dx + r + w / 2,
-          c.dy + w / 2,
-        ),
-        Paint()..color = _blue,
-      );
-  }
-
-  @override
-  bool shouldRepaint(_GoogleG old) => false;
 }
 
 /// Android share menu: pick the paired device that gets the files or text.

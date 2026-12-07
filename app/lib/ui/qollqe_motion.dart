@@ -204,7 +204,7 @@ class _ScrollRevealState extends State<ScrollReveal>
       }
       // forward = the content moves down, so the user is scrolling back up and this enters from the top.
       _dir = _pos?.userScrollDirection == ScrollDirection.forward ? -1 : 1;
-      final delay = _slot() * _stagger;
+      final delay = (_slot() * _stagger * motionScale).round();
       _wait?.cancel();
       _c.value = 0;
       if (delay == 0) {
