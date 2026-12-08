@@ -1,0 +1,22 @@
+Alero conecta tu teléfono Android con tu ordenador Windows o Linux por la red local o con un cable USB. Sin cuenta, sin nube, sin servidores: todo viaja entre tus propios dispositivos.
+
+<b>Desde el teléfono</b>
+• Envía archivos y comparte desde cualquier app, con transferencias reanudables
+• Explora las carpetas que comparte el ordenador
+• Usa el teléfono como panel táctil, teclado y teclas multimedia del ordenador
+• Mira la pantalla del ordenador en vivo, con su puntero
+• Portapapeles compartido
+
+<b>Desde el ordenador</b>
+• Envía archivos y carpetas; explora, renombra y borra los archivos del teléfono
+• Notificaciones del teléfono con respuesta, además de SMS y llamadas
+• Pantalla, cámara y grabación del teléfono (con scrcpy)
+• Controles rápidos: No molestar, linterna, volumen, encontrar mi teléfono
+• Alero Island: un panel pequeño con el reproductor, letras, avisos y acciones rápidas
+
+<b>Privado por diseño</b>
+Los dispositivos se emparejan una vez con un código o un QR y luego hablan por TLS con autenticación mutua. Nada pasa por un servidor y la app no tiene anuncios ni rastreadores. Una bóveda privada protege los archivos sensibles con tu huella.
+
+La aplicación de escritorio para Windows y Linux se descarga aparte en la página del proyecto. Es una beta: puede tener fallos.
+
+Software libre bajo la GNU GPL v3 o posterior.

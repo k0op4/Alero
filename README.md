@@ -17,17 +17,15 @@ Sin cuenta, sin nube y sin servidores.
 <img src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black" alt="Linux x64">
 <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/real/pc-oscuro-inicio.png">
-  <img src="docs/screenshots/real/pc-claro-inicio.png" width="74%" alt="Alero en Windows, en tema claro u oscuro">
-</picture>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/real/android-oscuro-inicio.png">
-  <img src="docs/screenshots/real/android-claro-inicio.png" width="22%" alt="Alero en Android, en tema claro u oscuro">
-</picture>
+<p align="center">
+<img src="fastlane/metadata/android/es-ES/images/phoneScreenshots/1.png" width="18%" alt="Inicio">
+<img src="fastlane/metadata/android/es-ES/images/phoneScreenshots/2.png" width="18%" alt="Archivos del ordenador">
+<img src="fastlane/metadata/android/es-ES/images/phoneScreenshots/3.png" width="18%" alt="Alero Vault">
+<img src="fastlane/metadata/android/es-ES/images/phoneScreenshots/4.png" width="18%" alt="Tema claro">
+<img src="fastlane/metadata/android/es-ES/images/phoneScreenshots/5.png" width="18%" alt="Dispositivos">
+</p>
 
-
-[Funciones](#funciones-principales) · [PC](#en-la-computadora) · [Android](#en-el-teléfono) · [Expressive](#material-3-expressive) · [Island](#alero-island) · [Descargas](#descargas)
+[Funciones](#funciones-principales) · [Island](#alero-island) · [Descargas](#descargas)
 
 </div>
 
@@ -42,182 +40,13 @@ Sin cuenta, sin nube y sin servidores.
 | Controles rápidos: No molestar, linterna, volumen, buscar mi teléfono | |
 | Portapapeles compartido | Portapapeles compartido |
 
-## En la computadora
-
-Tema claro a la izquierda; tema oscuro a la derecha.
-
-### Inicio
-
-El teléfono de un vistazo, con sus controles.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-inicio.png" width="49%" alt="Inicio - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-inicio.png" width="49%" alt="Inicio - tema oscuro">
-</p>
-
-<details>
-<summary><b>Mensajes, llamadas, notificaciones y archivos</b></summary>
-
-### Mensajes
-
-SMS y chats de tus apps, sin tocar el teléfono.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-mensajes.png" width="49%" alt="Mensajes - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-mensajes.png" width="49%" alt="Mensajes - tema oscuro">
-</p>
-
-### Llamadas
-
-Marca desde el teclado y revisa las recientes.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-llamadas.png" width="49%" alt="Llamadas - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-llamadas.png" width="49%" alt="Llamadas - tema oscuro">
-</p>
-
-### Notificaciones
-
-Las del teléfono, en el escritorio.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-notificaciones.png" width="49%" alt="Notificaciones - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-notificaciones.png" width="49%" alt="Notificaciones - tema oscuro">
-</p>
-
-### Explorador
-
-Navega, sube y organiza los archivos del teléfono.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-explorador.png" width="49%" alt="Explorador - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-explorador.png" width="49%" alt="Explorador - tema oscuro">
-</p>
-
-</details>
-
-<details><summary><b>Más pantallas: Fotos, Dispositivos, Vault, Apariencia y Ajustes</b></summary>
-<br>
-
-### Fotos
-
-Las últimas fotos y videos del teléfono.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-fotos.png" width="49%" alt="Fotos - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-fotos.png" width="49%" alt="Fotos - tema oscuro">
-</p>
-
-### Dispositivos
-
-Empareja con QR, por Wi-Fi o por cable USB.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-dispositivos.png" width="49%" alt="Dispositivos - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-dispositivos.png" width="49%" alt="Dispositivos - tema oscuro">
-</p>
-
-### Alero Vault
-
-Notas y archivos cifrados.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-vault.png" width="49%" alt="Alero Vault - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-vault.png" width="49%" alt="Alero Vault - tema oscuro">
-</p>
-
-### Apariencia
-
-Tema, color de fondo, color de acento y modo AMOLED.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-apariencia.png" width="49%" alt="Apariencia - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-apariencia.png" width="49%" alt="Apariencia - tema oscuro">
-</p>
-
-### Ajustes
-
-Nombre del equipo, recepción de archivos y sonidos.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-ajustes.png" width="49%" alt="Ajustes - tema claro">
-<img src="docs/screenshots/real/pc-oscuro-ajustes.png" width="49%" alt="Ajustes - tema oscuro">
-</p>
-
-
-</details>
-
-## En el teléfono
-
-### Tema claro
-
-<p align="center">
-<img src="docs/screenshots/real/android-claro-inicio.png" width="24%" alt="Inicio, tema claro">
-<img src="docs/screenshots/real/android-claro-archivos.png" width="24%" alt="Archivos, tema claro">
-<img src="docs/screenshots/real/android-claro-dispositivos.png" width="24%" alt="Dispositivos, tema claro">
-<img src="docs/screenshots/real/android-claro-ajustes.png" width="24%" alt="Ajustes, tema claro">
-</p>
-
-### Tema oscuro
-
-<p align="center">
-<img src="docs/screenshots/real/android-oscuro-inicio.png" width="24%" alt="Inicio, tema oscuro">
-<img src="docs/screenshots/real/android-oscuro-archivos.png" width="24%" alt="Archivos, tema oscuro">
-<img src="docs/screenshots/real/android-oscuro-dispositivos.png" width="24%" alt="Dispositivos, tema oscuro">
-<img src="docs/screenshots/real/android-oscuro-ajustes.png" width="24%" alt="Ajustes, tema oscuro">
-</p>
-
-### Apariencia
-
-Elige el tema claro u oscuro, el estilo Alero y el modo AMOLED.
-
-<p align="center">
-<img src="docs/screenshots/real/android-claro-apariencia.png" width="24%" alt="Apariencia, tema claro">
-<img src="docs/screenshots/real/android-oscuro-apariencia.png" width="24%" alt="Apariencia, tema oscuro">
-</p>
-
 ## Material 3 Expressive
 
 En Android puedes usar la identidad de Alero o la paleta tonal de Material 3 Expressive, tomada del fondo de pantalla o del color que elijas.
 
-<p align="center">
-<img src="docs/screenshots/real/expressive-claro-inicio.png" width="24%" alt="Inicio, Material 3 Expressive, tema claro">
-<img src="docs/screenshots/real/expressive-oscuro-inicio.png" width="24%" alt="Inicio, Material 3 Expressive, tema oscuro">
-<img src="docs/screenshots/real/expressive-violeta-inicio.png" width="24%" alt="Inicio, Material 3 Expressive, acento violeta">
-<img src="docs/screenshots/real/expressive-coral-inicio.png" width="24%" alt="Inicio, Material 3 Expressive, acento coral">
-</p>
-
-<details><summary><b>Dispositivos y Apariencia en Expressive</b></summary>
-<br>
-
-<p align="center">
-<img src="docs/screenshots/real/expressive-claro-dispositivos.png" width="24%" alt="Dispositivos, Material 3 Expressive, tema claro">
-<img src="docs/screenshots/real/expressive-oscuro-dispositivos.png" width="24%" alt="Dispositivos, Material 3 Expressive, tema oscuro">
-<img src="docs/screenshots/real/expressive-claro-apariencia.png" width="24%" alt="Apariencia, Material 3 Expressive, tema claro">
-<img src="docs/screenshots/real/expressive-oscuro-apariencia.png" width="24%" alt="Apariencia, Material 3 Expressive, tema oscuro">
-</p>
-
-</details>
-
 ## Alero Island
 
 Una isla en la parte superior de la pantalla de la computadora: música con letras, notificaciones, llamadas, transferencias, controles y estado del equipo.
-
-<img src="docs/screenshots/real/isla-oscuro.png" width="100%" alt="Alero Island - tema oscuro">
-
-<details>
-<summary><b>Ver Alero Island en tema claro</b></summary>
-
-<img src="docs/screenshots/real/isla-claro.png" width="100%" alt="Alero Island - tema claro">
-
-</details>
-
-<details>
-<summary><b>Letras sincronizadas, estado del equipo, agenda y Pomodoro</b></summary>
-
-<img src="docs/screenshots/real/isla-extra.png" width="100%" alt="Alero Island">
-
-</details>
 
 ## Cómo funciona
 
@@ -263,7 +92,6 @@ Un proyecto de **Alero Team**, desarrollado por:
 
 - **[@edwindidier17](https://github.com/edwindidier17)**
 - **[@k0op4](https://github.com/k0op4)**
-
 
 ---
 

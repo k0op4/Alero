@@ -1,5 +1,17 @@
 # Cambios
 
+## 3.1.2 (3.1.2) — 2026-12-07
+
+### Fixes
+
+- **English:** the recent-activity rows said "Enviado a / Recibido de" and the computer's battery line said "con batería" untranslated. They are translated now.
+
+### Distribution
+
+- **F-Droid:** Alero can be built and installed from F-Droid. Store builds (`--dart-define=ALERO_STORE=true`) are updated by the store: the app neither looks for updates nor offers to download them, and the update options in Settings are hidden. The GitHub packages keep their own updater.
+- New store screenshots and listing texts (English and Spanish) in `fastlane/`, and a shorter README gallery that uses them. The old screenshot folders are gone, and the F-Droid build recipe in `packaging/fdroid/`.
+- With `ALERO_STORE=1` the Android release build no longer requires the signing key, because the store signs the package itself.
+
 ## 3.1.1 (3.1.1) — 2026-12-07
 
 ### Security

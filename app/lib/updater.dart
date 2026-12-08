@@ -47,6 +47,9 @@ class UpdateInfo {
   }
 }
 
+/// Store builds (F-Droid: `--dart-define=ALERO_STORE=true`) update through the store, never by themselves.
+const storeBuild = bool.fromEnvironment('ALERO_STORE');
+
 /// How this install updates itself.
 enum UpdateKind { android, windows, appImage, deb, rpm, page }
 
@@ -101,6 +104,7 @@ HttpClient _client() => HttpClient()
 
 /// The newest release if it is newer than this app, else null. Throws on network or format errors.
 Future<UpdateInfo?> checkForUpdate() async {
+  if (storeBuild) return null;
   final c = _client();
   try {
     final req = await c.getUrl(Uri.parse(_api));

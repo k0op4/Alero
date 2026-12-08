@@ -18,6 +18,7 @@ import 'ui/app_lock.dart';
 import 'ui/icon.dart';
 import 'ui/theme.dart';
 import 'ui/update.dart';
+import 'updater.dart' show storeBuild;
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -201,7 +202,7 @@ class _ReadyHomeState extends State<_ReadyHome> {
   @override
   void initState() {
     super.initState();
-    if (widget.hub.checkUpdates) {
+    if (widget.hub.checkUpdates && !storeBuild) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) checkUpdatesOnOpen(context);
       });

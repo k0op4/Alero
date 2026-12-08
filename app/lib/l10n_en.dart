@@ -1281,6 +1281,7 @@ const Map<String, String> kEnglish = {
   'Oliva': 'Olive',
   'Color': 'Color',
   'cargando': 'charging',
+  'con batería': 'on battery',
   'Paleta tonal de Material 3 Expressive, del fondo de pantalla o del color que elijas. El reproductor toma el color de la carátula. Formas, iconos y animaciones no cambian.': 'Material 3 Expressive tonal palette, from the wallpaper or the color you choose. The player takes the cover art\'s color. Shapes, icons and motion stay the same.',
   'Alero está al día.': 'Alero is up to date.',
   'Alero {} disponible': 'Alero {} available',

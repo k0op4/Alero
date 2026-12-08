@@ -1,0 +1,1 @@
+First F-Droid release. The F-Droid build is updated by F-Droid, not by the app: it no longer looks for updates by itself. Store descriptions and screenshots added.

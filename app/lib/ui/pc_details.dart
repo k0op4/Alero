@@ -109,7 +109,7 @@ class PcDetails extends StatelessWidget {
                             width: 22,
                           ),
                           'Batería',
-                          '${info.battery} % · ${info.charging ? 'cargando' : 'con batería'}',
+                          '${info.battery} % · ${tx(info.charging ? 'cargando' : 'con batería')}',
                         )
                       else
                         fact(

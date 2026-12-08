@@ -17,6 +17,7 @@ import '../l10n.dart';
 import 'expressive.dart';
 import 'qollqe_motion.dart';
 import 'update.dart';
+import '../updater.dart' show storeBuild;
 
 /// What Android has and has not granted, so the row never says "granted" for something that is not.
 String _mediaStatus(Hub hub) {
@@ -908,6 +909,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: t.bodySmall?.copyWith(color: s.onSurfaceVariant),
           ),
           const SizedBox(height: Gap.s),
+          if (!storeBuild) ...[
           SettingTile(
             title: 'Buscar actualizaciones al abrir',
             subtitle:
@@ -929,6 +931,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             onTap: () => checkUpdatesNow(context),
           ),
+          ],
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(

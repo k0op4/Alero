@@ -1,0 +1,53 @@
+Categories:
+  - Connectivity
+  - File Transfer
+License: GPL-3.0-or-later
+AuthorName: k0op4
+WebSite: https://github.com/k0op4/Alero
+SourceCode: https://github.com/k0op4/Alero
+IssueTracker: https://github.com/k0op4/Alero/issues
+Changelog: https://github.com/k0op4/Alero/blob/main/CHANGELOG.md
+
+AutoName: Alero
+
+RepoType: git
+Repo: https://github.com/k0op4/Alero.git
+
+Builds:
+  - versionName: 3.1.2
+    versionCode: 50
+    commit: v3.1.2
+    subdir: app
+    sudo:
+      - apt-get update
+      - apt-get install -y rustup gcc libc-dev
+    init:
+      - sdkmanager "ndk;29.0.14206865"
+    output: build/app/outputs/flutter-apk/app-release.apk
+    srclibs:
+      - flutter@3.47.8
+    rm:
+      - linux
+      - windows
+      - web
+    prebuild:
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - $$flutter$$/bin/flutter config --no-analytics
+      - rustup default stable
+      - rustup target add aarch64-linux-android
+      - $$flutter$$/bin/flutter pub get --enforce-lockfile
+    scanignore:
+      - $$flutter$$/bin/cache
+    scandelete:
+      - .pub-cache
+    build:
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - export ALERO_STORE=1
+      - $$flutter$$/bin/flutter build apk --release --target-platform android-arm64 --no-pub
+        --dart-define=ALERO_STORE=true
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9.]+$
+UpdateCheckData: app/pubspec.yaml|version:\s.+\+(\d+)|.|version:\s(.+)\+
+CurrentVersion: 3.1.2
+CurrentVersionCode: 50

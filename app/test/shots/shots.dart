@@ -131,7 +131,7 @@ const phone = pb.Peer(
 
 const pc = pb.Peer(
   id: 'pc',
-  name: 'Portátil de casa',
+  name: 'Studio PC',
   addr: '192.168.1.10',
   state: pb.PeerState.connected,
   trusted: true,
@@ -219,7 +219,7 @@ List<Map<String, Object?>> fsEntries(String root) {
         {'id': 'f$i', 'name': n, 'size': size, 'mtime': s - i * 5000, 'mime': mime, 'path': n},
     ],
     _ => [
-      for (final (i, n) in ['vacaciones.mp4', 'presentacion.pptx', 'IMG_2041.jpg'].indexed)
+      for (final (i, n) in ['holiday.mp4', 'slides.pptx', 'IMG_2041.jpg'].indexed)
         {'id': 'a$i', 'name': n, 'size': 4200000 * (i + 1), 'mtime': s - i * 3600, 'path': n},
     ],
   };
@@ -243,7 +243,7 @@ List<Map<String, Object?>> pcEntries() {
 ShotHub demo() {
   final h = ShotHub()
     ..setupDone = true
-    ..name = 'Portátil de casa'
+    ..name = 'Studio PC'
     ..myId = 'demo'
     ..remoteAllow = true
     ..pcFolders = [r'C:\Users\Demo\Documentos']
@@ -387,7 +387,7 @@ ShotHub phoneDemo() {
       'remote': {'allowed': true, 'input': true, 'screen': true, 'media': true, 'power': true},
     });
   h.history = [
-    for (final (i, n) in ['vacaciones.mp4', 'presentacion.pptx', 'IMG_2041.jpg'].indexed)
+    for (final (i, n) in ['holiday.mp4', 'slides.pptx', 'IMG_2041.jpg'].indexed)
       pb.HistoryItem(
         id: '$i',
         peerId: pc.id,
@@ -496,6 +496,8 @@ Future<void> fillVault(String dir, String? key) async {
     (t('Claves del wifi de casa', 'Home Wi-Fi keys'), t('Red: Casa-5G\nClave: (de ejemplo)', 'Network: Home-5G\nKey: (sample)')),
     (t('Ideas para el viaje', 'Trip ideas'), t('Museo, playa, mercado del sábado', 'Museum, beach, Saturday market')),
     (t('Lista de regalos', 'Gift list'), t('Libro para Ana, auriculares para Carlos', 'Book for Ana, headphones for Carlos')),
+    (t('Códigos de recuperación', 'Recovery codes'), t('Códigos de ejemplo', 'Sample codes')),
+    (t('Pólizas y seguros', 'Insurance policies'), t('Resumen de ejemplo', 'Sample summary')),
   ].indexed) {
     await v.store(
       VaultEntry(
@@ -510,7 +512,7 @@ Future<void> fillVault(String dir, String? key) async {
   await v.store(
     VaultEntry(
       id: 'demofile0000000000000000',
-      name: 'IMG_2026_privada.png',
+      name: 'IMG_2026_vault.png',
       kind: 'file',
       data: base64Encode(pics[3]),
       created: DateTime.now().subtract(const Duration(days: 9)),
@@ -711,10 +713,10 @@ void mobile() => group('phone', () {
       2.625,
       Shell(phoneDemo(), initialSection: Section.settings),
       then: (t) async {
-        await t.tap(find.byType(DropdownButtonFormField<String>));
-        await t.pump();
+        // The phone's settings sections are chips now.
+        await t.ensureVisible(find.text(tx('Seguridad y permisos')).first);
         await t.pump(const Duration(milliseconds: 400));
-        await t.tap(find.text(tx('Seguridad y permisos')).hitTestable().last);
+        await t.tap(find.text(tx('Seguridad y permisos')).first);
         await t.pump();
         await t.pump(const Duration(milliseconds: 400));
         await t.tap(find.text('Alero Vault').first);

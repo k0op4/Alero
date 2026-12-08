@@ -1,0 +1,1 @@
+Primera versión en F-Droid. La compilación de F-Droid se actualiza desde F-Droid, no desde la app: ya no busca actualizaciones por su cuenta. Se añaden descripciones y capturas de la tienda.

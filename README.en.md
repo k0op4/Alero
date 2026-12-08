@@ -17,17 +17,15 @@ No account, no cloud, no servers.
 <img src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black" alt="Linux x64">
 <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/real/pc-oscuro-inicio.png">
-  <img src="docs/screenshots/real/pc-claro-inicio.png" width="74%" alt="Alero on Windows, in light or dark theme">
-</picture>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/real/android-oscuro-inicio.png">
-  <img src="docs/screenshots/real/android-claro-inicio.png" width="22%" alt="Alero on Android, in light or dark theme">
-</picture>
+<p align="center">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="18%" alt="Home">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="18%" alt="Computer files">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="18%" alt="Alero Vault">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="18%" alt="Light theme">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="18%" alt="Devices">
+</p>
 
-
-[Features](#features) · [Desktop](#on-the-computer) · [Android](#on-the-phone) · [Expressive](#material-3-expressive) · [Island](#alero-island) · [Download](https://github.com/k0op4/Alero/releases/latest)
+[Features](#features) · [Island](#alero-island) · [Download](https://github.com/k0op4/Alero/releases/latest)
 
 </div>
 
@@ -47,182 +45,13 @@ No account, no cloud, no servers.
 
 Devices pair once with a code or a QR and then talk over mutually authenticated TLS. Nothing passes through a server.
 
-## On the computer
-
-Light theme on the left; dark theme on the right.
-
-### Home
-
-The phone at a glance, with its controls.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-inicio.png" width="49%" alt="Home - light">
-<img src="docs/screenshots/real/pc-oscuro-inicio.png" width="49%" alt="Home - dark">
-</p>
-
-<details>
-<summary><b>Messages, calls, notifications and files</b></summary>
-
-### Messages
-
-SMS and app chats without picking up the phone.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-mensajes.png" width="49%" alt="Messages - light">
-<img src="docs/screenshots/real/pc-oscuro-mensajes.png" width="49%" alt="Messages - dark">
-</p>
-
-### Calls
-
-Dial from the keypad and see recent calls.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-llamadas.png" width="49%" alt="Calls - light">
-<img src="docs/screenshots/real/pc-oscuro-llamadas.png" width="49%" alt="Calls - dark">
-</p>
-
-### Notifications
-
-The phone’s notifications on your desktop.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-notificaciones.png" width="49%" alt="Notifications - light">
-<img src="docs/screenshots/real/pc-oscuro-notificaciones.png" width="49%" alt="Notifications - dark">
-</p>
-
-### File explorer
-
-Browse, upload and organise the phone’s files.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-explorador.png" width="49%" alt="File explorer - light">
-<img src="docs/screenshots/real/pc-oscuro-explorador.png" width="49%" alt="File explorer - dark">
-</p>
-
-</details>
-
-<details><summary><b>More screens: Photos, Devices, Vault, Appearance and Settings</b></summary>
-<br>
-
-### Photos
-
-The phone’s latest photos and videos.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-fotos.png" width="49%" alt="Photos - light">
-<img src="docs/screenshots/real/pc-oscuro-fotos.png" width="49%" alt="Photos - dark">
-</p>
-
-### Devices
-
-Pair with a QR code, over Wi-Fi or a USB cable.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-dispositivos.png" width="49%" alt="Devices - light">
-<img src="docs/screenshots/real/pc-oscuro-dispositivos.png" width="49%" alt="Devices - dark">
-</p>
-
-### Alero Vault
-
-Encrypted notes and files.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-vault.png" width="49%" alt="Alero Vault - light">
-<img src="docs/screenshots/real/pc-oscuro-vault.png" width="49%" alt="Alero Vault - dark">
-</p>
-
-### Appearance
-
-Theme, background color, accent color and AMOLED mode.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-apariencia.png" width="49%" alt="Appearance - light">
-<img src="docs/screenshots/real/pc-oscuro-apariencia.png" width="49%" alt="Appearance - dark">
-</p>
-
-### Settings
-
-Device name, file reception and sounds.
-
-<p>
-<img src="docs/screenshots/real/pc-claro-ajustes.png" width="49%" alt="Settings - light">
-<img src="docs/screenshots/real/pc-oscuro-ajustes.png" width="49%" alt="Settings - dark">
-</p>
-
-
-</details>
-
-## On the phone
-
-### Light theme
-
-<p align="center">
-<img src="docs/screenshots/real/android-claro-inicio.png" width="24%" alt="Home, light theme">
-<img src="docs/screenshots/real/android-claro-archivos.png" width="24%" alt="Files, light theme">
-<img src="docs/screenshots/real/android-claro-dispositivos.png" width="24%" alt="Devices, light theme">
-<img src="docs/screenshots/real/android-claro-ajustes.png" width="24%" alt="Settings, light theme">
-</p>
-
-### Dark theme
-
-<p align="center">
-<img src="docs/screenshots/real/android-oscuro-inicio.png" width="24%" alt="Home, dark theme">
-<img src="docs/screenshots/real/android-oscuro-archivos.png" width="24%" alt="Files, dark theme">
-<img src="docs/screenshots/real/android-oscuro-dispositivos.png" width="24%" alt="Devices, dark theme">
-<img src="docs/screenshots/real/android-oscuro-ajustes.png" width="24%" alt="Settings, dark theme">
-</p>
-
-### Appearance
-
-Choose the light or dark theme, Alero style and AMOLED mode.
-
-<p align="center">
-<img src="docs/screenshots/real/android-claro-apariencia.png" width="24%" alt="Appearance, light theme">
-<img src="docs/screenshots/real/android-oscuro-apariencia.png" width="24%" alt="Appearance, dark theme">
-</p>
-
 ## Material 3 Expressive
 
 On Android you can use Alero’s own identity or the Material 3 Expressive tonal palette, taken from the wallpaper or from a color you pick.
 
-<p align="center">
-<img src="docs/screenshots/real/expressive-claro-inicio.png" width="24%" alt="Home, Material 3 Expressive, light theme">
-<img src="docs/screenshots/real/expressive-oscuro-inicio.png" width="24%" alt="Home, Material 3 Expressive, dark theme">
-<img src="docs/screenshots/real/expressive-violeta-inicio.png" width="24%" alt="Home, Material 3 Expressive, violet accent">
-<img src="docs/screenshots/real/expressive-coral-inicio.png" width="24%" alt="Home, Material 3 Expressive, coral accent">
-</p>
-
-<details><summary><b>Devices and Appearance in Expressive</b></summary>
-<br>
-
-<p align="center">
-<img src="docs/screenshots/real/expressive-claro-dispositivos.png" width="24%" alt="Devices, Material 3 Expressive, light theme">
-<img src="docs/screenshots/real/expressive-oscuro-dispositivos.png" width="24%" alt="Devices, Material 3 Expressive, dark theme">
-<img src="docs/screenshots/real/expressive-claro-apariencia.png" width="24%" alt="Appearance, Material 3 Expressive, light theme">
-<img src="docs/screenshots/real/expressive-oscuro-apariencia.png" width="24%" alt="Appearance, Material 3 Expressive, dark theme">
-</p>
-
-</details>
-
 ## Alero Island
 
 An island at the top of the computer’s screen: music with lyrics, notifications, calls, transfers, controls and system status.
-
-<img src="docs/screenshots/real/isla-oscuro.png" width="100%" alt="Alero Island - dark">
-
-<details>
-<summary><b>View Alero Island in light theme</b></summary>
-
-<img src="docs/screenshots/real/isla-claro.png" width="100%" alt="Alero Island - light">
-
-</details>
-
-<details>
-<summary><b>Synced lyrics, system status, calendar and Pomodoro</b></summary>
-
-<img src="docs/screenshots/real/isla-extra.png" width="100%" alt="Alero Island">
-
-</details>
 
 ## Use
 

@@ -57,8 +57,9 @@ android {
 }
 
 // A release package without the release identity must never be built; debug builds (local checks) need no keystore.
+// F-Droid builds with ALERO_STORE=1 and signs the package itself.
 gradle.taskGraph.whenReady {
-    if (allTasks.any { it.name.contains("Release") } && android.signingConfigs.findByName("aleroRelease") == null) {
+    if (System.getenv("ALERO_STORE") != "1" && allTasks.any { it.name.contains("Release") } && android.signingConfigs.findByName("aleroRelease") == null) {
         error("ALERO_ANDROID_KEYSTORE is required for release packages")
     }
 }

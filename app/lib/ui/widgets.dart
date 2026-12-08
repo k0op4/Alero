@@ -566,7 +566,7 @@ class HistoryTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                   Text(
-                    '$label ${h.peerName} · ${size(h.size.toInt())} · ${_date(when)}',
+                    '${tx(label)} ${h.peerName} · ${size(h.size.toInt())} · ${_date(when)}',
                     style: t.bodySmall?.copyWith(color: c.muted),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
