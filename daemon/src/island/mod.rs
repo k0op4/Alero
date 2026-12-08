@@ -23,6 +23,8 @@ pub mod winctl;
 #[cfg(windows)]
 mod win;
 #[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::path::PathBuf;
@@ -170,7 +172,9 @@ fn make_host() -> Option<Box<dyn run::Host>> {
 
 #[cfg(target_os = "linux")]
 fn make_host() -> Option<Box<dyn run::Host>> {
-    x11::X11Host::new().map(|h| Box::new(h) as Box<dyn run::Host>)
+    // A Wayland session gets the native layer-shell host (XWayland cannot see the pointer over Wayland windows);
+    // where the compositor has no layer shell (GNOME) or on X11, the X11 one.
+    wayland::WaylandHost::new().map(|h| Box::new(h) as Box<dyn run::Host>).or_else(|| x11::X11Host::new().map(|h| Box::new(h) as Box<dyn run::Host>))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

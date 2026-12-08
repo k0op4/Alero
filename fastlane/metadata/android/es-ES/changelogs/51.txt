@@ -1,0 +1,1 @@
+Alero Island ahora responde por Claude Code (permisos y preguntas, en Windows y Linux) y abre en escritorios Wayland; su animación es mucho más fluida en procesadores modestos.

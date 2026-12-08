@@ -104,6 +104,8 @@ pub enum Msg {
     WinNotifs(Option<Vec<super::winctl::WinNotif>>),
     /// The answer of something the island does in its own thread: (good, title, text).
     Note(bool, String, String),
+    /// A Claude Code hook's request, where the answer goes and a flag set when the hook went away.
+    Claude(pb_core::claude::Request, Sender<serde_json::Value>, Arc<AtomicBool>),
 }
 
 /// What the executor needs to know to address a command.
@@ -127,6 +129,9 @@ pub struct Handle(Arc<Mutex<Sender<Msg>>>);
 
 /// The island is on screen and opens by itself for a file offer, so it can be answered there without the window.
 static SHOWS_OFFERS: AtomicBool = AtomicBool::new(false);
+
+/// The island takes Claude Code's requests (it is on and its module too); without it they go to the terminal at once.
+static ASKS_CLAUDE: AtomicBool = AtomicBool::new(false);
 
 /// Preview threads alive now: a provider that hangs must not pile up threads.
 static THUMBS: AtomicUsize = AtomicUsize::new(0);
@@ -169,6 +174,16 @@ impl Handle {
 
     pub fn feed(&self, e: Event) {
         let _ = self.0.lock().unwrap().send(Msg::Event(e));
+    }
+
+    /// A Claude Code hook (its JSON) for the island. False: nobody will answer it (the module is off, the JSON is not
+    /// one it handles, the island is gone), so the hook is left to the terminal.
+    pub fn claude(&self, hook: serde_json::Value, reply: Sender<serde_json::Value>, gone: Arc<AtomicBool>) -> bool {
+        if !ASKS_CLAUDE.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Ok(req) = pb_core::claude::Request::parse(&hook) else { return false };
+        self.0.lock().unwrap().send(Msg::Claude(req, reply, gone)).is_ok()
     }
 }
 
@@ -408,6 +423,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
     let mut stats_at: Option<Instant> = None;
     let mut under_at: Option<Instant> = None;
     SHOWS_OFFERS.store(cfg.enabled && cfg.auto_expand && cfg.modules.incoming, Ordering::Relaxed);
+    ASKS_CLAUDE.store(cfg.enabled && cfg.modules.claude, Ordering::Relaxed);
 
     let wants = Arc::new(AtomicBool::new(false));
     let media = spawn_media(tx.clone(), wants.clone());
@@ -453,6 +469,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                 cfg = next;
                 host.win_a(cfg.enabled && cfg.win_a);
                 SHOWS_OFFERS.store(cfg.enabled && cfg.auto_expand && cfg.modules.incoming, Ordering::Relaxed);
+                ASKS_CLAUDE.store(cfg.enabled && cfg.modules.claude, Ordering::Relaxed);
                 pc_on.store(cfg.enabled && cfg.modules.pc, Ordering::Relaxed);
                 agents_on.store(cfg.enabled && cfg.modules.agents, Ordering::Relaxed);
                 island.set_config(cfg.clone());
@@ -485,6 +502,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                 Msg::DropThumb(name, img) => island.set_drop_thumb(&name, img),
                 Msg::Agent(a, w) => island.set_agent(a, w),
                 Msg::Note(good, title, text) => island.flash(good, title, text),
+                Msg::Claude(req, reply, gone) => island.claude(req, reply, gone),
                 Msg::Pc(s) => island.set_pc_state(s),
                 Msg::Stats(s) => island.set_stats(s),
                 Msg::WinNotifs(list) => island.set_win_notifs(list),
@@ -871,7 +889,9 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                     canvas_key = size;
                 }
                 if let Some(cv) = canvas.as_mut() {
+                    let t_render = Instant::now();
                     island.render(cv);
+                    let render_ms = t_render.elapsed().as_secs_f64() * 1000.0;
                     let (cw, ch) = (cv.width_px(), cv.height_px());
                     match island.crop_box().filter(|_| host.resizes_cleanly()) {
                         // Only the rows and columns the island can reach go to the window.
@@ -891,10 +911,11 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
                         None => host.present(Some((cv.pm.data(), cw, ch, geom.x, geom.y))),
                     }
                     shown = true;
+                    let present_ms = t_render.elapsed().as_secs_f64() * 1000.0 - render_ms;
                     if let Some(f) = frames.as_mut() {
                         use std::io::Write;
                         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
-                        let _ = writeln!(f, "{at:.1} {:.2} {:.2} {}", dt * 1000.0, work.elapsed().as_secs_f64() * 1000.0, island.is_open() as u8);
+                        let _ = writeln!(f, "{at:.1} {:.2} {:.2} {} {render_ms:.2} {present_ms:.2}", dt * 1000.0, work.elapsed().as_secs_f64() * 1000.0, island.is_open() as u8);
                     }
                 }
             }

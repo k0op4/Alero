@@ -9,13 +9,15 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::claude;
 use crate::engine::{Config, Engine, Event};
 
 pub const IPC_FILE: &str = "ipc.json";
@@ -51,6 +53,8 @@ pub enum Cmd {
     Retry { id: String },
     Diagnostics,
     SendMessage { peer: String, kind: String, body: Value },
+    /// A Claude Code hook's JSON (see `claude`). The reply, a [`claude::Answer`], comes when the person answers.
+    Claude { hook: Value },
     Subscribe,
 }
 
@@ -102,7 +106,7 @@ pub fn exec(e: &Engine, c: Cmd) -> Result<Value, String> {
         Cmd::Retry { id } => json!(e.retry(&id)?),
         Cmd::Diagnostics => json!(e.diagnostics()),
         Cmd::SendMessage { peer, kind, body } => json!(e.send_message(&peer, &kind, body)?),
-        Cmd::Subscribe => return Err("Subscribe solo vale como orden de conexión".into()),
+        Cmd::Subscribe | Cmd::Claude { .. } => return Err("Esta orden solo vale por la conexión del servicio en segundo plano".into()),
     })
 }
 
@@ -155,8 +159,20 @@ impl Subscribers {
     }
 }
 
+/// What the daemon does with a Claude Code hook: gives it to the island together with where the answer goes and a flag
+/// that is set when the hook went away (answered in the terminal first). False: nobody will answer, the hook gets `Pass`.
+pub type ClaudeSink = Arc<dyn Fn(Value, mpsc::Sender<Value>, Arc<AtomicBool>) -> bool + Send + Sync>;
+
+/// What runs a command for a client: the engine's [`exec`] in the daemon.
+pub type Runner = Arc<dyn Fn(Cmd) -> Result<Value, String> + Send + Sync>;
+
 /// Binds the control port, writes `ipc.json` with a fresh token and serves clients on background threads.
-pub fn listen(data_dir: &Path, engine: Arc<Engine>, subs: Arc<Subscribers>) -> io::Result<()> {
+pub fn listen(data_dir: &Path, engine: Arc<Engine>, subs: Arc<Subscribers>, claude: ClaudeSink) -> io::Result<()> {
+    listen_with(data_dir, Arc::new(move |c| exec(&engine, c)), subs, claude)
+}
+
+/// [`listen`] with any command runner (the tests of the island use it with no engine).
+pub fn listen_with(data_dir: &Path, run: Runner, subs: Arc<Subscribers>, claude: ClaudeSink) -> io::Result<()> {
     let l = TcpListener::bind(("127.0.0.1", 0))?;
     let mut raw = [0u8; 32];
     getrandom::getrandom(&mut raw).map_err(|e| io::Error::other(e.to_string()))?;
@@ -165,16 +181,16 @@ pub fn listen(data_dir: &Path, engine: Arc<Engine>, subs: Arc<Subscribers>) -> i
     fs::write(data_dir.join(IPC_FILE), info.to_string())?;
     thread::spawn(move || {
         for s in l.incoming().flatten() {
-            let (token, engine, subs) = (token.clone(), engine.clone(), subs.clone());
+            let (token, run, subs, claude) = (token.clone(), run.clone(), subs.clone(), claude.clone());
             thread::spawn(move || {
-                let _ = serve(s, &token, &engine, &subs);
+                let _ = serve(s, &token, &run, &subs, &claude);
             });
         }
     });
     Ok(())
 }
 
-fn serve(s: TcpStream, token: &str, engine: &Engine, subs: &Subscribers) -> io::Result<()> {
+fn serve(s: TcpStream, token: &str, run: &Runner, subs: &Subscribers, claude: &ClaudeSink) -> io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     let mut w = s;
     let mut line = String::new();
@@ -200,11 +216,45 @@ fn serve(s: TcpStream, token: &str, engine: &Engine, subs: &Subscribers) -> io::
                 subs.remove(id);
                 return Ok(());
             }
-            Ok(c) => exec(engine, c),
+            Ok(Cmd::Claude { hook }) => {
+                let answer = ask_claude(&w, hook, claude);
+                w.write_all((serde_json::to_string(&Ok::<_, String>(answer))? + "\n").as_bytes())?;
+                // The watcher thread still reads this connection: shutting it down ends that thread.
+                let _ = w.shutdown(std::net::Shutdown::Both);
+                return Ok(());
+            }
+            Ok(c) => run(c),
             Err(e) => Err(format!("orden no válida: {e}")),
         };
         w.write_all((serde_json::to_string(&reply)? + "\n").as_bytes())?;
     }
+}
+
+/// Waits, without polling, for the person's answer to a hook. The connection is watched meanwhile: if the hook's
+/// process goes away before there is an answer (the terminal answered first, Claude Code gave up) `gone` is set and
+/// the island drops the card. Once the answer is out, the connection closing means nothing.
+fn ask_claude(w: &TcpStream, hook: Value, claude: &ClaudeSink) -> Value {
+    let pass = || json!(claude::Answer::Pass);
+    let (tx, rx) = mpsc::channel();
+    let (gone, answered) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    if !claude(hook, tx.clone(), gone.clone()) {
+        return pass();
+    }
+    let Ok(mut watch) = w.try_clone() else { return pass() };
+    let done = answered.clone();
+    thread::spawn(move || {
+        // The hook sends nothing after its request: what it might send is ignored, the end of the stream (or an
+        // error) means the process is gone.
+        let mut sink = [0u8; 64];
+        while matches!(watch.read(&mut sink), Ok(n) if n > 0) {}
+        if !done.load(Ordering::Acquire) {
+            gone.store(true, Ordering::Relaxed);
+            let _ = tx.send(json!(claude::Answer::Pass));
+        }
+    });
+    let answer = rx.recv().unwrap_or_else(|_| pass());
+    answered.store(true, Ordering::Release);
+    answer
 }
 
 fn same(a: &[u8], b: &[u8]) -> bool {
@@ -228,6 +278,11 @@ impl Client {
         Ok(Client { r: BufReader::new(w.try_clone()?), w })
     }
 
+    /// How long [`call`](Self::call) waits for a reply (None: for ever).
+    pub fn set_wait(&self, d: Option<Duration>) -> io::Result<()> {
+        self.r.get_ref().set_read_timeout(d)
+    }
+
     pub fn call(&mut self, c: &Cmd) -> Result<Value, String> {
         let lost = |e: io::Error| format!("sin conexión con el servicio en segundo plano: {e}");
         self.w.write_all((serde_json::to_string(c).map_err(|e| e.to_string())? + "\n").as_bytes()).map_err(lost)?;
@@ -247,5 +302,44 @@ impl Client {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (l.accept().unwrap().0, c)
+    }
+
+    #[test]
+    fn a_hook_waits_for_the_answer_and_a_hook_that_goes_away_is_told() {
+        // Answered: whatever the sink sends comes back.
+        let (server, _client) = pair();
+        let sink: ClaudeSink = Arc::new(|_, reply, _| {
+            reply.send(json!({"answer": "Allow"})).unwrap();
+            true
+        });
+        assert_eq!(ask_claude(&server, json!({}), &sink), json!({"answer": "Allow"}));
+        // Nobody takes it: Pass at once.
+        let none: ClaudeSink = Arc::new(|_, _, _| false);
+        assert_eq!(ask_claude(&server, json!({}), &none), json!({"answer": "Pass"}));
+        // The hook's process dies while the card is up: the flag is set and the wait ends.
+        let (server, client) = pair();
+        let flag = Arc::new(Mutex::new(None::<Arc<AtomicBool>>));
+        let f2 = flag.clone();
+        let hold: ClaudeSink = Arc::new(move |_, _, gone| {
+            *f2.lock().unwrap() = Some(gone);
+            true
+        });
+        let t = thread::spawn(move || ask_claude(&server, json!({}), &hold));
+        thread::sleep(Duration::from_millis(200));
+        assert!(!flag.lock().unwrap().as_ref().unwrap().load(Ordering::Relaxed));
+        drop(client);
+        assert_eq!(t.join().unwrap(), json!({"answer": "Pass"}));
+        assert!(flag.lock().unwrap().as_ref().unwrap().load(Ordering::Relaxed), "the island is told to drop the card");
     }
 }

@@ -1,5 +1,20 @@
 # Cambios
 
+## 3.1.3 (3.1.3) — 2026-12-08
+
+### New
+
+- **Alero Island answers for Claude Code** (Windows and Linux). When Claude Code asks for permission to run a tool, or asks a question with options, the island opens by itself with a card: the command or the diff, the project, how risky it looks, and **Permitir**, **Permitir siempre** (it says which rule it will save and where), **Denegar**, or one row per option for a question. Claude's little creature enters with a spring, blinks, looks at the option under the pointer, nods when you allow and shakes its head when you deny, and gets alarmed over risky commands. Several requests queue up; when you do not answer in time (45 s by default) Claude Code asks in the terminal as usual, and nothing is ever allowed without a click. A short "Claude terminó" card shows the end of its last message. Turn it on with `alero-cli claude install` (and off with `alero-cli claude uninstall`, `claude status` to see); the island's module, a sound and the waiting time are in Settings.
+- **Linux (Wayland):** Alero Island now opens on Plasma, Sway and Hyprland (see below).
+
+### Faster
+
+- The island's opening and closing animation is about 45 % cheaper to draw: the scaled, masked copy of the card is split among the CPU's cores. On a 4-core laptop with Intel HD 500 graphics a frame takes 17 ms instead of 30 ms.
+
+### Fixes
+
+- **Linux (Wayland):** Alero Island works. On Plasma and other Wayland desktops it did not open, because a program cannot read the pointer there except over its own windows. It is now a layer-shell surface (KWin, Sway, Hyprland...): a thin strip at the top edge hears the pointer and the island grows from it. Files dropped on it are received. Not yet on Wayland: typing a reply in the island, the global shortcut and a second screen. Desktops without layer shell (GNOME) keep the X11 version.
+
 ## 3.1.2 (3.1.2) — 2026-12-07
 
 ### Fixes

@@ -61,10 +61,10 @@ struct Atoms {
 }
 
 /// (x0, y0, x1, y1), end exclusive.
-type Bounds = (u32, u32, u32, u32);
+pub(super) type Bounds = (u32, u32, u32, u32);
 
 /// The rectangle holding every pixel that is not fully transparent.
-fn opaque_bounds(rgba: &[u8], w: u32, h: u32) -> Option<Bounds> {
+pub(super) fn opaque_bounds(rgba: &[u8], w: u32, h: u32) -> Option<Bounds> {
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
     for row in 0..h {
         let line = &rgba[(row * w * 4) as usize..((row + 1) * w * 4) as usize];
@@ -79,7 +79,7 @@ fn opaque_bounds(rgba: &[u8], w: u32, h: u32) -> Option<Bounds> {
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
 }
 
-fn union(a: Bounds, b: Bounds) -> Bounds {
+pub(super) fn union(a: Bounds, b: Bounds) -> Bounds {
     (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
 }
 
@@ -312,7 +312,7 @@ impl X11Host {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+pub(super) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -332,7 +332,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// "file:///home/a/b%20c.txt" lines (comments start with #) into paths.
-fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+pub(super) fn parse_uri_list(text: &str) -> Vec<PathBuf> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))

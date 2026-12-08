@@ -35,6 +35,11 @@ jpeg-decoder = { version = "0.3", default-features = false }
 dbus = "0.9.12"
 x11-dl = "2.21"
 libc = "0.2"
+# Alero Island on Wayland (wlr-layer-shell + viewporter + xdg-output + cursor-shape): the client library in pure Rust,
+# no libwayland at link time. MIT.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [target.'cfg(windows)'.dependencies]
 # Same versions already in Cargo.lock (pulled by tao): toasts, clipboard and OS version without new crates.

@@ -25,11 +25,13 @@ pub struct Modules {
     pub pc: bool,
     /// Claude Code and Codex at work, in the closed island.
     pub agents: bool,
+    /// Claude Code's permission requests and questions answered from the island (see `alero-cli claude install`).
+    pub claude: bool,
 }
 
 impl Default for Modules {
     fn default() -> Self {
-        Self { player: true, send: true, incoming: true, notifications: true, call: true, clipboard: true, controls: true, status: true, link: true, pc: true, agents: true }
+        Self { player: true, send: true, incoming: true, notifications: true, call: true, clipboard: true, controls: true, status: true, link: true, pc: true, agents: true, claude: true }
     }
 }
 
@@ -78,6 +80,10 @@ pub struct IslandConfig {
     pub auto_expand: bool,
     pub event_secs: u32,
     pub sound: bool,
+    /// Seconds a Claude Code request waits for an answer before the terminal asks instead (10..300).
+    pub claude_secs: u32,
+    /// A sound when Claude Code asks.
+    pub claude_sound: bool,
 }
 
 impl Default for IslandConfig {
@@ -106,6 +112,8 @@ impl Default for IslandConfig {
             auto_expand: true,
             event_secs: 6,
             sound: false,
+            claude_secs: 45,
+            claude_sound: false,
         }
     }
 }
@@ -119,6 +127,7 @@ impl IslandConfig {
         self.offset_x = self.offset_x.clamp(-300, 300);
         self.scale = self.scale.clamp(75, 150);
         self.event_secs = self.event_secs.clamp(3, 15);
+        self.claude_secs = self.claude_secs.clamp(10, 300);
         if !matches!(self.animation.as_str(), "normal" | "soft" | "off") {
             self.animation = "normal".into();
         }
@@ -232,6 +241,17 @@ mod tests {
         assert_eq!(c.animation, "normal");
         assert_eq!((c.form.as_str(), c.behavior.as_str()), ("notch", "always"));
         assert_eq!(c.color, "#000000");
+    }
+
+    #[test]
+    fn claude_settings_default_on_with_a_wait_and_old_files_still_load() {
+        let old: IslandConfig = serde_json::from_str(r#"{"modules":{"agents":false}}"#).unwrap();
+        assert!(old.modules.claude && !old.modules.agents);
+        assert_eq!((old.claude_secs, old.claude_sound), (45, false));
+        let c: IslandConfig = serde_json::from_str(r#"{"claude_secs":5000}"#).unwrap();
+        assert_eq!(c.clamped().claude_secs, 300);
+        let c: IslandConfig = serde_json::from_str(r#"{"claude_secs":1}"#).unwrap();
+        assert_eq!(c.clamped().claude_secs, 10);
     }
 
     #[test]

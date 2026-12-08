@@ -25,6 +25,7 @@ class IslandPrefs extends ChangeNotifier {
     'link',
     'pc',
     'agents',
+    'claude',
   ];
 
   static const defaults = <String, Object>{
@@ -49,6 +50,9 @@ class IslandPrefs extends ChangeNotifier {
     'auto_expand': true,
     'event_secs': 6,
     'sound': false,
+    // Claude Code's questions in the island: seconds to answer, and a sound when it asks.
+    'claude_secs': 45,
+    'claude_sound': false,
     // Phone controls of the island, in order (the daemon's `controls`).
     'controls': 'dnd,torch,find,ringer,wifi,bt,rotate,lock',
     // This computer's control tab (the daemon's `pc_controls`).

@@ -1,5 +1,7 @@
 //! `alero-cli`: talks to the running Alero daemon over `pb_core::ipc` (127.0.0.1 + the token in `ipc.json`).
 
+mod claude;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -15,6 +17,12 @@ Usage:
   alero-cli devices                           paired devices: id, name, state
   alero-cli send <file>... [--to <name|id>]   send files; waits for each one, exit 1 if any fails
   alero-cli watch                             print engine events as JSON lines
+  alero-cli claude install [--no-stop] [--settings <file>]
+                                              let Alero's island answer Claude Code's permission requests and
+                                              questions (adds hooks to ~/.claude/settings.json, with a backup)
+  alero-cli claude uninstall [--settings <file>]   remove them; everything else in the file stays
+  alero-cli claude status [--settings <file>]      which hooks are installed
+  alero-cli claude-hook                       what those hooks run (not for typing): reads Claude Code's JSON on stdin
   alero-cli --help
 
 Without --to, `send` uses the only connected device. Alero must be running (tray icon).
@@ -26,6 +34,8 @@ enum Args {
     Devices,
     Watch,
     Send { files: Vec<String>, to: Option<String> },
+    ClaudeHook,
+    Claude { action: claude::Action, settings: Option<PathBuf> },
 }
 
 fn parse(a: &[String]) -> Result<Args, String> {
@@ -33,6 +43,27 @@ fn parse(a: &[String]) -> Result<Args, String> {
         None | Some("-h" | "--help" | "help") => Ok(Args::Help),
         Some("devices") if a.len() == 1 => Ok(Args::Devices),
         Some("watch") if a.len() == 1 => Ok(Args::Watch),
+        Some("claude-hook") => Ok(Args::ClaudeHook),
+        Some("claude") => {
+            let sub = a.get(1).map(String::as_str).ok_or("claude needs install, uninstall or status")?;
+            let (mut settings, mut stop) = (None, true);
+            let mut it = a[2..].iter();
+            while let Some(x) = it.next() {
+                match x.as_str() {
+                    "--settings" => settings = Some(PathBuf::from(it.next().ok_or("--settings needs a file")?)),
+                    s if s.starts_with("--settings=") => settings = Some(PathBuf::from(&s[11..])),
+                    "--no-stop" if sub == "install" => stop = false,
+                    s => return Err(format!("unknown option {s}")),
+                }
+            }
+            let action = match sub {
+                "install" => claude::Action::Install { stop },
+                "uninstall" => claude::Action::Uninstall,
+                "status" => claude::Action::Status,
+                s => return Err(format!("unknown claude command `{s}` (install, uninstall, status)")),
+            };
+            Ok(Args::Claude { action, settings })
+        }
         Some("devices" | "watch") => Err(format!("`{}` takes no arguments", a[0])),
         Some("send") => {
             let (mut files, mut to) = (Vec::new(), None);
@@ -199,6 +230,12 @@ fn main() -> ExitCode {
         Ok(Args::Devices) => devices(&data),
         Ok(Args::Watch) => watch(&data),
         Ok(Args::Send { files, to }) => send(&data, &files, to.as_deref()),
+        // A hook never fails Claude Code: whatever happens inside, the exit code is 0.
+        Ok(Args::ClaudeHook) => {
+            claude::run_hook(&data);
+            return ExitCode::SUCCESS;
+        }
+        Ok(Args::Claude { action, settings }) => std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| claude::manage(action, settings, &exe)).map(|m| println!("{m}")),
         Err(e) => Err(e),
     };
     match r {
@@ -230,6 +267,18 @@ mod tests {
         assert!(parse(&v(&["send"])).is_err());
         assert!(parse(&v(&["send", "a", "--to"])).is_err());
         assert!(parse(&v(&["send", "a", "--bad"])).is_err());
+    }
+
+    #[test]
+    fn parses_the_claude_commands() {
+        assert_eq!(parse(&v(&["claude-hook"])), Ok(Args::ClaudeHook));
+        assert_eq!(parse(&v(&["claude", "install"])), Ok(Args::Claude { action: claude::Action::Install { stop: true }, settings: None }));
+        assert_eq!(parse(&v(&["claude", "install", "--no-stop", "--settings", "x.json"])), Ok(Args::Claude { action: claude::Action::Install { stop: false }, settings: Some("x.json".into()) }));
+        assert_eq!(parse(&v(&["claude", "status", "--settings=y.json"])), Ok(Args::Claude { action: claude::Action::Status, settings: Some("y.json".into()) }));
+        assert_eq!(parse(&v(&["claude", "uninstall"])), Ok(Args::Claude { action: claude::Action::Uninstall, settings: None }));
+        for bad in [&["claude"][..], &["claude", "nope"], &["claude", "status", "--no-stop"], &["claude", "install", "--settings"], &["claude", "install", "--x"]] {
+            assert!(parse(&v(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

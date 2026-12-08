@@ -1,3 +1,4 @@
+pub mod claude;
 pub mod engine;
 pub mod frame;
 pub mod identity;

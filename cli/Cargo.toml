@@ -12,4 +12,5 @@ path = "src/main.rs"
 
 [dependencies]
 pb-core = { path = "../core" }
-serde_json = "1"
+# Keeps the order of the keys of the file the installer rewrites (the person's settings.json).
+serde_json = { version = "1", features = ["preserve_order"] }

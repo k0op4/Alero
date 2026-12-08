@@ -593,7 +593,72 @@ impl Canvas {
             anti_alias: false,
             ..Paint::default()
         };
-        self.pm.fill_rect(rect, &paint, tf, mask);
+        self.fill_rect_bands(rect, &paint, tf, mask, None);
+    }
+
+    /// `blit_area` clipped to the outline `shape`: the clip is drawn band by band alongside the copy, not first as one
+    /// canvas-sized mask.
+    pub fn blit_area_shaped(&mut self, layer: &Pixmap, area: R, opacity: f32, scale: f32, cx: f32, cy: f32, shape: Option<&Path>) {
+        let x = (area.x * self.k).max(0.0);
+        let y = (area.y * self.k).max(0.0);
+        let right = (area.right() * self.k).min(layer.width() as f32);
+        let bottom = (area.bottom() * self.k).min(layer.height() as f32);
+        let Some(rect) = tiny_skia::Rect::from_xywh(x, y, right - x, bottom - y) else { return };
+        let (px, py) = (cx * self.k, cy * self.k);
+        let tf = Transform::from_translate(-px, -py).post_scale(scale, scale).post_translate(px, py);
+        let paint = Paint {
+            shader: Pattern::new(layer.as_ref(), SpreadMode::Pad,
+                if (scale - 1.0).abs() < 0.002 { FilterQuality::Nearest } else { FilterQuality::Bilinear },
+                opacity.clamp(0.0, 1.0), Transform::identity()),
+            blend_mode: BlendMode::SourceOver,
+            anti_alias: false,
+            ..Paint::default()
+        };
+        self.fill_rect_bands(rect, &paint, tf, None, shape);
+    }
+
+    /// `fill_rect` split in bands of rows drawn at the same time: this is the costliest step of every opening and closing
+    /// (a scaled, masked copy of the whole card), and the rasterizer is single-threaded.
+    // shortcut: bands are cut in the destination's rows only; a rotation in `tf` would need another split.
+    fn fill_rect_bands(&mut self, rect: tiny_skia::Rect, paint: &Paint, tf: Transform, mask: Option<&Mask>, shape: Option<&Path>) {
+        let (w, h) = (self.pm.width() as usize, self.pm.height() as usize);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+        let rows = rect.transform(tf).map(|b| (b.top().floor().max(0.0) as usize, (b.bottom().ceil().max(0.0) as usize).min(h)));
+        let whole = |c: &mut Self| {
+            let m = shape.and_then(|p| c.mask_path(p));
+            c.pm.fill_rect(rect, paint, tf, mask.or(m.as_ref()));
+        };
+        let (Some((top, bot)), Some(inv)) = (rows.filter(|r| r.1 > r.0), tf.invert()) else {
+            return whole(self);
+        };
+        let per = (bot - top).div_ceil(threads.max(1));
+        // Small areas (a hover, a clock tick) are not worth the threads.
+        if threads < 2 || (bot - top) * w < 120_000 || mask.is_some_and(|m| m.width() as usize != w || m.height() as usize != h) {
+            return whole(self);
+        }
+        let to_px = self.tf();
+        let data = &mut self.pm.data_mut()[top * w * 4..bot * w * 4];
+        std::thread::scope(|s| {
+            for (i, chunk) in data.chunks_mut(per * w * 4).enumerate() {
+                let band_top = top + i * per;
+                let band_h = chunk.len() / (w * 4);
+                s.spawn(move || {
+                    let Some(mut band) = tiny_skia::PixmapMut::from_bytes(chunk, w as u32, band_h as u32) else { return };
+                    // The part of the source the band's rows come from.
+                    let Some(src) = tiny_skia::Rect::from_xywh(0.0, band_top as f32, w as f32, band_h as f32).and_then(|r| r.transform(inv)) else { return };
+                    let Some(part) = rect.intersect(&src) else { return };
+                    let band_mask = match (shape, mask) {
+                        (Some(p), _) => tiny_skia::Mask::new(w as u32, band_h as u32).map(|mut m| {
+                            m.fill_path(p, FillRule::Winding, true, to_px.post_translate(0.0, -(band_top as f32)));
+                            m
+                        }),
+                        (None, Some(m)) => tiny_skia::IntSize::from_wh(w as u32, band_h as u32).and_then(|sz| tiny_skia::Mask::from_vec(m.data()[band_top * w..(band_top + band_h) * w].to_vec(), sz)),
+                        (None, None) => None,
+                    };
+                    band.fill_rect(part, paint, tf.post_translate(0.0, -(band_top as f32)), band_mask.as_ref());
+                });
+            }
+        });
     }
 
 }

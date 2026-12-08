@@ -25,6 +25,8 @@ use super::tools::{self, Focus};
 use super::winctl::{PcState, WinNotif};
 use crate::lang::t;
 
+mod ask;
+
 /// Logical size of the drawing surface (the window is this big times the scale). The largest screen plus the
 /// room the spring overshoots into.
 /// Wide enough for the player with lyrics (660) and its spring; the window is cut to the island while it is drawn,
@@ -108,13 +110,15 @@ pub enum View {
     Transfer(String),
     Note,
     Drop,
+    /// Claude Code asks for a permission or an answer (see `ask`).
+    Ask,
 }
 
 impl View {
     fn rank(&self) -> u8 {
         match self {
             View::Call => 5,
-            View::Offer => 4,
+            View::Offer | View::Ask => 4,
             View::Drop => 3,
             View::Transfer(_) | View::Note => 2,
             View::Page(_) => 1,
@@ -187,6 +191,13 @@ pub enum Act {
     FocusReset,
     FocusSkip,
     FocusSet(u32),
+    /// Claude Code's card: allow, allow and remember, deny, answer in the terminal, pick an option, send the picks.
+    AskAllow,
+    AskAlways,
+    AskDeny,
+    AskTerminal,
+    AskPick(usize),
+    AskSend,
 }
 
 /// What the host has to carry out (the island has no engine of its own).
@@ -551,6 +562,8 @@ pub struct Island {
     focus_end: Option<(bool, f64)>,
     /// A window is under the notch (behaviour "smart").
     covering: bool,
+    /// Claude Code's requests.
+    ask: ask::Queue,
 }
 
 fn fmt_size(b: u64) -> String {
@@ -631,6 +644,7 @@ impl Island {
             focus: Focus::default(),
             focus_end: None,
             covering: false,
+            ask: ask::Queue::default(),
         };
         me.retune_motion();
         me
@@ -644,6 +658,10 @@ impl Island {
         }
         if !self.link_on() {
             self.links.drop_pending();
+        }
+        // Claude Code's requests go back to its terminal when this is switched off.
+        if !self.cfg.enabled || !self.cfg.modules.claude {
+            self.ask_clear();
         }
         self.dirty = true;
     }
@@ -1483,6 +1501,8 @@ impl Island {
                 Act::NotifRow(key) => self.ui.swipe = Some((key, x, 0.0)),
                 _ => {},
             }
+        } else {
+            self.ask_blank_click();
         }
         self.dirty = true;
     }
@@ -1608,6 +1628,9 @@ impl Island {
 
     /// Text typed into the reply field.
     pub fn text(&mut self, s: &str) {
+        if self.ask_text(s) {
+            return;
+        }
         if self.ui.replying.is_none() {
             return;
         }
@@ -1620,6 +1643,10 @@ impl Island {
     }
 
     pub fn key(&mut self, k: Key) {
+        if self.ask_key(k) {
+            self.dirty = true;
+            return;
+        }
         let Some(key) = self.ui.replying.clone() else { return };
         match k {
             Key::Back => {
@@ -2035,6 +2062,7 @@ impl Island {
                 }
                 self.cmds.push(Cmd::Adb { what, on: !cur });
             }
+            Act::AskAllow | Act::AskAlways | Act::AskDeny | Act::AskTerminal | Act::AskPick(_) | Act::AskSend => self.ask_act(a),
             Act::Device => self.model.cycle_target(),
             Act::OpenFile(id) => self.file_cmd(&id, Cmd::OpenFile),
             Act::ShowFile(id) => self.file_cmd(&id, Cmd::ShowFile),
@@ -2421,6 +2449,7 @@ impl Island {
             }
             View::Call => (384.0, 92.0),
             View::Offer => (384.0, 136.0),
+            View::Ask => self.ask.size(),
             View::Transfer(id) => match m.xfers.iter().find(|x| &x.id == id) {
                 // A group has the airdrop card's size, so one turns into the other without a resize.
                 _ if m.batches.find(id).is_some_and(|b| b.n() > 1) => airdrop::SIZE,
@@ -2483,6 +2512,7 @@ impl Island {
         }
         self.watch_media();
         self.show_links();
+        self.ask_tick();
         if let Some(worked) = self.focus.poll(Instant::now()) {
             self.focus_end = Some((worked, self.clock + 6.0));
             self.cmds.push(Cmd::Chime);
@@ -2891,11 +2921,10 @@ impl Island {
             self.draw_view(&mut layer, &pal, &view, origin, pressed);
             #[cfg(test)]
             { self.profile[2] = profile_at.elapsed().as_secs_f64() * 1000.0; profile_at = Instant::now(); }
-            let mask = shape.as_ref().and_then(|p| cv.mask_path(p));
             // The content reaches full opacity before the island finishes growing.
             let alpha = (p * 1.35 - 0.1).clamp(0.0, 1.0);
             let scale = self.motion.content_scale + (1.0 - self.motion.content_scale) * p;
-            cv.blit_area(&layer.pm, R::new(origin.0, origin.1, vw, vh).inflate(2.0), alpha, scale, pill.cx(), origin.1 + vh / 2.0, mask.as_ref());
+            cv.blit_area_shaped(&layer.pm, R::new(origin.0, origin.1, vw, vh).inflate(2.0), alpha, scale, pill.cx(), origin.1 + vh / 2.0, shape.as_ref());
             self.layer = Some(layer);
             #[cfg(test)]
             { self.profile[3] = profile_at.elapsed().as_secs_f64() * 1000.0; }
@@ -2929,6 +2958,7 @@ impl Island {
             View::Page(Page::Calendar) => draw_agenda(&mut d, body, self.ui.month, &self.focus),
             View::Call => draw_call(&mut d, &self.model, body),
             View::Offer => draw_offer(&mut d, &self.model, body),
+            View::Ask => ask::draw(&mut d, &self.ask, body, self.clock),
             View::Transfer(id) => draw_transfer(&mut d, &self.model, body, id, self.clock, &self.ui.mosaic),
             View::Note => draw_note(&mut d, &self.note, body, self.ui.note_age),
             View::Drop => {

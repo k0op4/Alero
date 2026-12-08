@@ -94,6 +94,10 @@ const _moduleNames = <String, (String, IconData)>{
     'Claude Code y Codex trabajando',
     FluentIcons.bot_24_regular,
   ),
+  'claude': (
+    'Permisos y preguntas de Claude Code',
+    FluentIcons.question_circle_24_regular,
+  ),
 };
 
 Color _hex(String s) {
@@ -391,6 +395,19 @@ class _IslandPanelState extends State<IslandPanel> {
                         title: 'Sonido en llamadas y archivos entrantes',
                         value: p.flag('sound'),
                         onChanged: (v) => p.set('sound', v),
+                      ),
+                      _Toggle(
+                        title: 'Sonido cuando Claude Code pregunta',
+                        value: p.flag('claude_sound'),
+                        onChanged: (v) => p.set('claude_sound', v),
+                      ),
+                      _Slide(
+                        title: 'Espera a Claude Code antes de preguntar en el terminal',
+                        value: p.number('claude_secs'),
+                        min: 10,
+                        max: 300,
+                        suffix: ' s',
+                        onChanged: (v) => p.set('claude_secs', v),
                       ),
                     ],
                   ),

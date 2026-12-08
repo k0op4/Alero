@@ -446,7 +446,11 @@ fn main() {
         let (ui2, ui3) = (ui.clone(), ui.clone());
         island::spawn(island_rx, island_tx, data.clone(), engine.clone(), Box::new(move || ui2.show()), Box::new(move |peer, what| ui3.control(peer, what)));
     }
-    if let Err(e) = ipc::listen(&data, engine.clone(), subs.clone()) {
+    let claude: ipc::ClaudeSink = {
+        let ui = ui.clone();
+        Arc::new(move |hook, reply, gone| ui.island.claude(hook, reply, gone))
+    };
+    if let Err(e) = ipc::listen(&data, engine.clone(), subs.clone(), claude) {
         fail(format!("canal local: {e}"));
     }
     let _ = std::fs::remove_file(data.join("daemon-error.txt"));
