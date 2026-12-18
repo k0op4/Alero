@@ -19,6 +19,20 @@ jobs:
       - if: runner.environment == 'self-hosted'
         shell: pwsh
         run: Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.cargo\bin", "$env:ProgramFiles\Git\bin"
+      # The hosted Windows image's Git no longer ships unzip, which flutter-action calls to install the SDK when its
+      # cache is empty: a stand-in that extracts with the system tar (bsdtar reads zip).
+      - if: runner.environment == 'github-hosted' && runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/shim"
+          {
+            echo '#!/bin/bash'
+            echo 'file=; dir=.'
+            echo 'while [ $# -gt 0 ]; do case "$1" in -d) dir="$2"; shift;; -*) ;; *) file="$1";; esac; shift; done'
+            echo 'exec /c/Windows/System32/tar.exe -xf "$file" -C "$dir"'
+          } > "$RUNNER_TEMP/shim/unzip"
+          chmod +x "$RUNNER_TEMP/shim/unzip"
+          echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
       # Pinned to a commit (v2.9.1): a moved tag must not run new code next to the signing key.
       - uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba
         with:
