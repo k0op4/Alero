@@ -69,4 +69,32 @@ void main() {
     await t.pump();
     expect(find.text('home 2'), findsOneWidget);
   });
+
+  testWidgets('two tabs are never seen at once, however fast the taps', (
+    t,
+  ) async {
+    Widget at(Section s) => MaterialApp(
+      home: PhoneTabs(section: s, page: _Page(s.name, <String, int>{})),
+    );
+    double seen(String name) => t
+        .widgetList<FadeTransition>(
+          find.ancestor(
+            of: find.textContaining(name),
+            matching: find.byType(FadeTransition),
+          ),
+        )
+        .fold(1.0, (o, f) => o * f.opacity.value);
+    await t.pumpWidget(at(Section.home));
+    await t.pumpWidget(at(Section.devices));
+    for (var i = 0; i < 40; i++) {
+      await t.pump(const Duration(milliseconds: 20));
+      final both =
+          find.textContaining('home').evaluate().isNotEmpty &&
+          find.textContaining('devices').evaluate().isNotEmpty;
+      if (both) {
+        expect(seen('home') == 0 || seen('devices') == 0, isTrue);
+      }
+    }
+    await t.pumpAndSettle();
+  });
 }

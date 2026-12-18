@@ -14,11 +14,13 @@ import 'batch.dart';
 import 'chats.dart';
 import 'convo.dart';
 import 'device_image.dart';
+import 'generated_cover.dart';
 import 'fs_client.dart';
 import 'haptic.dart';
 import 'island_prefs.dart' show normalizeHex;
 import 'l10n.dart' show L10n, tr, tx;
 import 'native.dart';
+import 'ui/theme.dart' show isMobileOs;
 import 'net_check.dart';
 import 'pc_remote.dart';
 import 'pc_files.dart';
@@ -156,7 +158,7 @@ class Hub extends ChangeNotifier {
 
   /// Conversations in Mensajes with something unseen, on the connected phone.
   int get unreadConvos {
-    final id = connectedPhone?.id;
+    final id = activePhone?.id;
     if (id == null) return 0;
     return Convo.inbox(this, id).where((c) => c.unread).length;
   }
@@ -245,7 +247,23 @@ class Hub extends ChangeNotifier {
   final callLog = <String, List<CallEntry>>{};
   final contacts = <String, List<CallEntry>>{};
 
-  /// The paired phone connected now (the computer's phone features use it), or null.
+  /// The paired device picked in Home's chips, or null when none is picked (or it is no longer paired).
+  pb.Peer? get pickedPeer =>
+      peers.where((p) => p.trusted && p.id == activePeerId).firstOrNull;
+
+  /// The connected phone the computer's phone pages (Mensajes, Llamadas, Notificaciones, Fotos, Explorador) show:
+  /// the picked device when it is a phone, null when the picked one is a computer or is offline; with nothing
+  /// picked, the first connected phone. Each device shows its own data, never another phone's.
+  pb.Peer? get activePhone {
+    final picked = pickedPeer;
+    if (picked == null) return connectedPhone;
+    final live =
+        picked.state == pb.PeerState.connected &&
+        info[picked.id]?.phone == true;
+    return live ? picked : null;
+  }
+
+  /// The paired phone connected now, or null (the first one: use [activePhone] for what a page shows).
   pb.Peer? get connectedPhone => peers
       .where(
         (p) =>
@@ -275,7 +293,7 @@ class Hub extends ChangeNotifier {
 
   /// Cache answers at once and the network fills in later; the connection never waits for it.
   void _resolveLook(String peerId, PeerInfo i) {
-    if (Platform.isAndroid || !i.phone) return;
+    if (isMobileOs || !i.phone) return;
     final id = i.phoneId;
     if (_lookKey[peerId] == id.key) return;
     _lookKey[peerId] = id.key;
@@ -289,7 +307,26 @@ class Hub extends ChangeNotifier {
       look[peerId] = l;
       _writeIslandDevices();
       notifyListeners();
+      if (l.file == null) _drawCover(peerId, i, l);
     });
+  }
+
+  /// No verified photo for this model: the sidebar and the island still show a back cover, drawn here.
+  Future<void> _drawCover(String peerId, PeerInfo i, DeviceLook l) async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    final id = i.phoneId;
+    final dir = await images.dir();
+    final file = await generatedCover(
+      dir,
+      id.key,
+      apple: i.manufacturer.toLowerCase() == 'apple',
+      lenses: RegExp('pro', caseSensitive: false).hasMatch(l.name) ? 3 : 2,
+      vertical: RegExp(r'iPhone (11|XR)$').hasMatch(l.name),
+    );
+    if (file == null || _lookKey[peerId] != id.key || look[peerId]?.file != null) return;
+    look[peerId] = DeviceLook(l.name, file: file, body: l.body);
+    _writeIslandDevices();
+    notifyListeners();
   }
 
   /// Alero Island (drawn by the daemon) shows each phone's picture: it reads this list of paths.
@@ -428,13 +465,16 @@ class Hub extends ChangeNotifier {
     );
     final dl = Platform.isAndroid
         ? '${(await getApplicationSupportDirectory()).path}/incoming' // moved to Downloads by Native.publish
+        : Platform.isIOS
+        ? '${(await getApplicationDocumentsDirectory()).path}/Alero' // shown in the Files app
         : '${(await getDownloadsDirectory())?.path ?? '${Platform.environment['HOME']}/Downloads'}${Platform.pathSeparator}Alero';
     downloads = Platform.isAndroid ? 'Descargas/Alero' : dl;
     _settings = File('${data.path}/settings.json');
+    _paperPath = '${data.path}/ios-wallpaper.jpg';
     final s = _readSettings();
     name = s['name'] as String? ?? await Native.deviceName();
     autoAccept = s['autoAccept'] as bool? ?? true;
-    checkUpdates = s['checkUpdates'] as bool? ?? true;
+    checkUpdates = s['checkUpdates'] as bool? ?? !Platform.isIOS;
     sounds = s['sounds'] as bool? ?? true;
     Haptic.on = s['haptics'] as bool? ?? true;
     setupDone = s['setupDone'] == true;
@@ -479,7 +519,7 @@ class Hub extends ChangeNotifier {
           downloadDir: dl,
           name: name,
           // The phone listens one port above the computer, so a USB cable can map both ports on one machine.
-          port: Platform.isAndroid ? pb.defaultPort() + 1 : pb.defaultPort(),
+          port: isMobileOs ? pb.defaultPort() + 1 : pb.defaultPort(),
           discoveryPort: pb.defaultPort(),
           autoAccept: autoAccept,
         ),
@@ -488,7 +528,7 @@ class Hub extends ChangeNotifier {
       startError = tr('No se pudo iniciar: {}', [e]);
     }
     await refresh();
-    if (Platform.isAndroid) {
+    if (isMobileOs) {
       _uiLifecycle = AppLifecycleListener(
         onStateChange: (state) {
           final visible = state == AppLifecycleState.resumed;
@@ -519,7 +559,7 @@ class Hub extends ChangeNotifier {
         notifyListeners();
       }
     });
-    if (!Platform.isAndroid) {
+    if (!isMobileOs) {
       if (Scrcpy.hasAdb) {
         Timer.periodic(const Duration(seconds: 10), (_) => _autoCable());
       }
@@ -962,7 +1002,7 @@ class Hub extends ChangeNotifier {
       // preview is shown, a group's to fill a tile. Reading a whole photo to decode it froze a 2 GB phone.
       final lone = (batch?.total ?? 0) <= 1;
       // A phone shows a lone file as its type's tile (send_preview.dart): nothing to decode.
-      if (end != null && !x!.quiet && !(lone && Platform.isAndroid)) {
+      if (end != null && !x!.quiet && !(lone && isMobileOs)) {
         await _thumb(
           x.id,
           x.name,
@@ -1056,7 +1096,75 @@ class Hub extends ChangeNotifier {
 
   /// On connect: ask for the other side's info (a computer's own info comes from its daemon, a phone's from its
   /// service; each answers by itself when it sees us connect, this covers a window opened later).
-  void _hello(String peerId) => _send(peerId, 'pb.x.info.request', {});
+  void _hello(String peerId) {
+    _send(peerId, 'pb.x.info.request', {});
+    _announceIos(peerId);
+    // A request sent the moment the link comes up can be lost, and the other side only pushes again when its info
+    // changes: the phone asks again until the computer's info arrives.
+    if (isMobileOs) {
+      for (final s in const [2, 6, 15, 40]) {
+        Future<void>.delayed(Duration(seconds: s), () {
+          if (info[peerId] == null && peers.any((p) => p.id == peerId && _online(p))) {
+            _send(peerId, 'pb.x.info.request', {});
+          }
+        });
+      }
+    }
+  }
+
+  /// iOS has no native service to answer `pb.x.info.request`: the app says what this device is, so the computer
+  /// shows an iPhone (and not an unnamed computer).
+  Future<void> _announceIos(String peerId) async {
+    if (!Platform.isIOS) return;
+    final d = await Native.iosInfo();
+    final level = (d['battery'] as int?) ?? -1;
+    await _send(peerId, 'pb.x.info', {
+      'kind': 'phone',
+      'manufacturer': 'Apple',
+      'brand': 'Apple',
+      'model': d['model'] ?? 'iPhone',
+      'marketName': iphoneName('${d['machine'] ?? ''}'),
+      'device': d['machine'] ?? '',
+      'os': 'iOS',
+      'osVersion': d['version'] ?? '',
+      'battery': {'level': level < 0 ? -1 : level, 'charging': d['charging'] == true},
+      'storage': {'free': d['storageFree'] ?? 0, 'total': d['storageTotal'] ?? 0},
+      'screen': d['screen'],
+      'network': 'wifi',
+      'wallpaper': {'custom': await _iosWallpaper().exists()},
+    });
+    final paper = _iosWallpaper();
+    if (await paper.exists()) {
+      await _send(peerId, 'pb.x.wallpaper', {'jpeg': base64Encode(await paper.readAsBytes())});
+    }
+  }
+
+  String _paperPath = '';
+  File _iosWallpaper() => File(_paperPath);
+
+  /// iOS: the photo the computer draws inside this iPhone's picture (iOS gives apps no access to the real wallpaper).
+  /// null removes it. Goes to every connected computer right away.
+  Future<void> setIosWallpaper(String? photo) async {
+    final file = _iosWallpaper();
+    if (photo == null) {
+      if (await file.exists()) await file.delete();
+    } else {
+      final jpeg = await Native.scaleJpeg(photo);
+      if (jpeg == null) return;
+      await file.writeAsBytes(jpeg);
+    }
+    for (final p in peers.where(_online)) {
+      _announceIos(p.id);
+    }
+  }
+
+  /// iOS: photo library or camera instead of the file picker; what is chosen goes to [peerId].
+  Future<void> sendPhotos(String peerId, {bool camera = false}) async {
+    final paths = camera
+        ? [?await Native.takePhoto()]
+        : await Native.pickPhotos();
+    if (paths.isNotEmpty) await sendPaths(peerId, paths);
+  }
 
   /// How we reach a paired device, in words: a USB cable shows up as a loopback address.
   String routeOf(pb.Peer p) =>
@@ -1132,7 +1240,8 @@ class Hub extends ChangeNotifier {
         final cur = info[peerId];
         if (cur != null) info[peerId] = cur.withPower(b);
       case 'pb.x.info.request':
-        return; // the daemon (computer) or the service (phone) answers, window or not
+        _announceIos(peerId);
+        return; // the daemon (computer) or the service (phone) answers, window or not; on iOS it is this app
       case 'pb.x.remote.state':
         final cur = info[peerId];
         if (cur != null) info[peerId] = cur.withAllowed(b['allowed'] == true);
@@ -1247,9 +1356,15 @@ class Hub extends ChangeNotifier {
 
   /// Asks the connected phone for its SMS as soon as it shares them: the Mensajes counter needs them too.
   void _syncSms() {
-    if (Platform.isAndroid) return;
-    final p = connectedPhone;
-    if (p != null && info[p.id]?.sms == true) sms.start(p.id);
+    if (isMobileOs) return;
+    // Every connected phone that shares them: the page shows the picked one and the picked one may change.
+    for (final p in peers) {
+      if (p.trusted &&
+          p.state == pb.PeerState.connected &&
+          info[p.id]?.sms == true) {
+        sms.start(p.id);
+      }
+    }
   }
 
   // --- clipboard history --------------------------------------------------------------------------------

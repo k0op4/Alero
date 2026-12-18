@@ -2,12 +2,19 @@ import 'dart:io' show File, Platform;
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'expressive.dart';
+import 'qollqe_motion.dart';
 
 /// Phone layout switch; tests set it to render the Android UI on a computer.
-bool isPhone = Platform.isAndroid;
+/// Android or iOS: the phone's own app (on iOS Alero is only a client of the computer).
+final bool isMobileOs = Platform.isAndroid || Platform.isIOS;
+
+bool isPhone = isMobileOs;
+
+/// The phone UI with Android's extras (notification access, SMS, calls, shared files, vault, permissions).
+/// An iPhone is only a client of the computer and has none of them.
+bool get isAndroidUi => isPhone && !Platform.isIOS;
 
 /// A phone with little memory (the 2 GB class, like a ZTE Blade A5): it gets one layer instead of two in page
 /// changes and shorter motion, so it moves as smoothly as a fast phone instead of dropping frames.
@@ -118,8 +125,8 @@ class SystemColor extends ValueNotifier<(Color, DynamicSchemeVariant)> {
       final accent = await DynamicColorPlugin.getAccentColor();
       // Windows: the accent's hue, expanded like Material You (fidelity made saturated accents garish).
       if (accent != null) value = (accent, DynamicSchemeVariant.tonalSpot);
-    } on PlatformException {
-      // keep the fallback
+    } on Exception {
+      // keep the fallback (also iOS, where the plugin has no implementation)
     }
   }
 }
@@ -365,9 +372,8 @@ ThemeData buildTheme(
         bodySmall: weight(t.bodySmall, 400),
       )
       .apply(bodyColor: p.ink, displayColor: p.ink, fontFamily: font);
-  final corner = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(Radii.button),
-  );
+  // Every button's corners round a little on hover and into a pill while pressed.
+  final corner = _morph(Radii.button, 14, 24);
   const tap = Size(48, 48);
   // Hover and press colors fade over 120 ms (Material's 200 ms feels slow next to Linear/Raycast).
   const fade = Duration(milliseconds: 120);
@@ -413,35 +419,36 @@ ThemeData buildTheme(
         animationDuration: fade,
         minimumSize: tap,
         padding: const EdgeInsets.symmetric(horizontal: Gap.l + 4),
-        shape: corner,
         textStyle: text.labelLarge,
-      ),
+      ).copyWith(shape: corner, foregroundBuilder: _dip),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         animationDuration: fade,
         minimumSize: tap,
         padding: const EdgeInsets.symmetric(horizontal: Gap.l + 4),
-        shape: corner,
         foregroundColor: p.ink,
         backgroundColor: scheme.surfaceContainer,
         side: BorderSide.none,
         textStyle: text.labelLarge,
-      ),
+      ).copyWith(shape: corner, foregroundBuilder: _dip),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         animationDuration: fade,
         minimumSize: tap,
-        shape: corner,
         textStyle: text.labelLarge,
-      ),
+      ).copyWith(shape: corner, foregroundBuilder: _dip),
     ),
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(
         animationDuration: fade,
         minimumSize: tap,
         foregroundColor: p.ink,
+      ).copyWith(
+        // Round at rest, squarer under the finger.
+        shape: _morph(24, 16, 12),
+        foregroundBuilder: _dip,
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -537,6 +544,31 @@ ThemeData buildTheme(
     ),
   );
 }
+
+WidgetStateProperty<OutlinedBorder> _morph(
+  double rest,
+  double hover,
+  double down,
+) => WidgetStateProperty.resolveWith(
+  (s) => RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(
+      s.contains(WidgetState.pressed)
+          ? down
+          : s.contains(WidgetState.hovered)
+          ? hover
+          : rest,
+    ),
+  ),
+);
+
+/// A button's icon and label sink a little while it is pressed.
+Widget _dip(BuildContext context, Set<WidgetState> states, Widget? child) =>
+    AnimatedScale(
+      scale: states.contains(WidgetState.pressed) ? .92 : 1,
+      duration: QollqeMotion.micro(context, Fluent.d167),
+      curve: Fluent.enter,
+      child: child,
+    );
 
 extension PaletteOf on BuildContext {
   Palette get pal => Theme.of(this).extension<Palette>()!;

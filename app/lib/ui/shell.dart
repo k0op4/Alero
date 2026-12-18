@@ -381,7 +381,53 @@ class _ShellState extends State<Shell>
     }
   }
 
-  Widget _page() => switch (_section) {
+  /// The phone sections show the picked device's own data. A picked computer, or an iPhone, has none of it: say so
+  /// instead of showing another phone's messages and files.
+  Widget? _noPhoneData() {
+    final picked = hub.pickedPeer;
+    final i = picked == null ? null : hub.info[picked.id];
+    if (isPhone || picked == null || i == null) return null;
+    if (!const {
+      Section.messages,
+      Section.calls,
+      Section.notifications,
+      Section.photos,
+      Section.explorer,
+    }.contains(_section)) {
+      return null;
+    }
+    if (i.os == 'iOS') {
+      return const Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: EdgeInsets.all(Gap.xxl),
+          child: EmptyState(
+            icon: FluentIcons.phone_24_regular,
+            title: 'Un iPhone no comparte esto',
+            body: 'iOS no deja que una app comparta los mensajes, las llamadas, las notificaciones ni los archivos del teléfono con el ordenador. Con el iPhone puedes enviar archivos y usar el portapapeles.',
+          ),
+        ),
+      );
+    }
+    if (!i.phone) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: const EdgeInsets.all(Gap.xxl),
+          child: EmptyState(
+            icon: FluentIcons.desktop_24_regular,
+            title: tr('{} es un ordenador', [picked.name]),
+            body: 'Elige un teléfono en Inicio para ver sus mensajes, llamadas, notificaciones y archivos.',
+          ),
+        ),
+      );
+    }
+    return null;
+  }
+
+  Widget _page() => _noPhoneData() ?? _pageFor();
+
+  Widget _pageFor() => switch (_section) {
     Section.home => HomeScreen(hub, go: _go),
     Section.messages => MessagesScreen(hub),
     Section.calls => CallsScreen(hub),
@@ -641,8 +687,8 @@ class _ShellState extends State<Shell>
 }
 
 /// The phone's few tabs stay built once seen: building a whole page took 70 to 110 ms on a 2 GB phone, a stall at
-/// every tap of the bar. The page arriving fades in over the one leaving (one layer for the GPU, not two), which
-/// then hides; hidden pages keep their state and scroll, run no animations and are not rebuilt until shown again.
+/// every tap of the bar. The page leaving fades out first and only then the one arriving fades in: two pages are
+/// never on screen together (they read as one image over the other), and the GPU composites one layer. Hidden pages keep their state and scroll, run no animations and are not rebuilt until shown again.
 @visibleForTesting
 class PhoneTabs extends StatefulWidget {
   const PhoneTabs({super.key, required this.section, required this.page});
@@ -659,10 +705,21 @@ class _PhoneTabsState extends State<PhoneTabs>
   late final _fade = AnimationController(vsync: this, value: 1);
   Section? _leaving;
 
+  /// How visible the leaving page was when it was left (a quick second tap leaves a page still arriving).
+  double _from = 1;
+
+  /// The share of the change the leaving page takes.
+  static const _out = .25;
+
+  Animation<double> get _arriving => _fade.drive(
+    CurveTween(curve: const Interval(_out, 1, curve: Curves.easeOutCubic)),
+  );
+
   @override
   void didUpdateWidget(PhoneTabs old) {
     super.didUpdateWidget(old);
     if (old.section == widget.section) return;
+    _from = _arriving.value;
     _leaving = old.section;
     _fade
       ..duration = motion(context, Spring.spatial.settle)
@@ -680,10 +737,13 @@ class _PhoneTabsState extends State<PhoneTabs>
   @override
   Widget build(BuildContext context) {
     _pages[widget.section] = widget.page;
-    final arriving = _fade.drive(
-      CurveTween(curve: const Interval(.15, 1, curve: Curves.easeOutCubic)),
+    final arriving = _arriving;
+    final leaving = _fade.drive(
+      Tween(begin: _from, end: 0.0).chain(
+        CurveTween(curve: const Interval(0, _out)),
+      ),
     );
-    // The one shown is painted last, on top of the one leaving; keys move pages without building them again.
+    // Keys move pages without building them again.
     final order = [
       ..._pages.keys.where((s) => s != widget.section),
       widget.section,
@@ -701,9 +761,7 @@ class _PhoneTabsState extends State<PhoneTabs>
                 child: IgnorePointer(
                   ignoring: s != widget.section,
                   child: FadeTransition(
-                    opacity: s == widget.section
-                        ? arriving
-                        : kAlwaysCompleteAnimation,
+                    opacity: s == widget.section ? arriving : leaving,
                     child: RepaintBoundary(child: _pages[s]!),
                   ),
                 ),

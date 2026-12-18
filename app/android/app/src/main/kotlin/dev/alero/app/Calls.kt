@@ -80,11 +80,14 @@ object Calls {
 
     // Signal (and other apps) swap their call notification for a new one as the call changes: removed, then posted.
     // Said at once, the computer would end the call and start another, its timer back at 0:00.
+    private var waits = 0
     private val ended = object : Runnable {
         override fun run() {
             if (current != null) return
             // Between one notification and the next the call itself goes on: not over while the phone is in it.
-            if (startedAt != 0L && inCall()) {
+            // Bounded: voice apps (Claude, other AIs) can leave the audio mode on "communication" after hanging up,
+            // and the computer's call card would stay for ever.
+            if (startedAt != 0L && waits++ < 6 && inCall()) {
                 main.postDelayed(this, 1500)
                 return
             }
@@ -108,6 +111,7 @@ object Calls {
     fun removed(sbn: StatusBarNotification) {
         if (current?.key != sbn.key) return
         current = null
+        waits = 0
         main.postDelayed(ended, 1500)
     }
 

@@ -23,9 +23,13 @@ String ago(DateTime t) {
   return tr('hace {} d', [d.inDays]);
 }
 
-/// The phone whose notifications the computer lists (and counts): the connected one, else the first paired.
-pb.Peer? notifPeer(Hub hub) =>
-    hub.connectedPhone ?? hub.peers.where((p) => p.trusted).firstOrNull;
+/// The phone whose notifications the computer lists (and counts): the picked one, else the connected one, else the
+/// first paired. A picked computer has none.
+pb.Peer? notifPeer(Hub hub) {
+  final picked = hub.pickedPeer;
+  if (picked != null) return hub.info[picked.id]?.phone == true ? picked : null;
+  return hub.connectedPhone ?? hub.peers.where((p) => p.trusted).firstOrNull;
+}
 
 /// Full notifications destination for the desktop sidebar.
 class NotificationsScreen extends StatelessWidget {

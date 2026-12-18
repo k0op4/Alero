@@ -3,6 +3,45 @@
 // test/l10n_test.dart checks that both sides have the same slots.
 
 const Map<String, String> kEnglish = {
+  'iOS te pedirá permiso para usar la red local: acéptalo.':
+      'iOS will ask to use the local network: allow it.',
+  'Archivos': 'Files',
+  'Fotos y vídeos': 'Photos and videos',
+  'Hacer una foto': 'Take a photo',
+  'Del carrete, sin dar permisos': 'From your library, no permission needed',
+  'Fondo del iPhone en el ordenador': 'iPhone wallpaper on the computer',
+  'iOS no deja leer tu fondo de pantalla: elige una foto y el ordenador la dibujará dentro de la imagen de tu iPhone.':
+      'iOS does not let apps read your wallpaper: pick a photo and the computer will draw it inside your iPhone\'s picture.',
+  'Quitar el fondo': 'Remove wallpaper',
+  'Un iPhone no comparte esto': 'An iPhone does not share this',
+  'iOS no deja que una app comparta los mensajes, las llamadas, las notificaciones ni los archivos del teléfono con el ordenador. Con el iPhone puedes enviar archivos y usar el portapapeles.':
+      'iOS does not let an app share the phone\'s messages, calls, notifications or files with the computer. With the iPhone you can send files and use the clipboard.',
+  '{} es un ordenador': '{} is a computer',
+  'Elige un teléfono en Inicio para ver sus mensajes, llamadas, notificaciones y archivos.':
+      'Pick a phone in Home to see its messages, calls, notifications and files.',
+  'Quitar silencio': 'Unmute',
+  'Enviar mi portapapeles al otro equipo': 'Send my clipboard to the other computer',
+  'Enviar enlace': 'Send link',
+  'Enlace copiado': 'Link copied',
+  '¿Aún no tienes Alero en el PC?': 'No Alero on your PC yet?',
+  'Paso {} de {}': 'Step {} of {}',
+  'Instala Alero en tu PC': 'Install Alero on your PC',
+  'Alero une tu teléfono con tu ordenador, así que necesita estar en los dos. Es gratis y sin cuentas.':
+      'Alero links your phone and your computer, so it has to be on both. It is free and needs no account.',
+  'En el PC, abre este enlace:': 'On the PC, open this link:',
+  'Descarga el instalador de Windows (.exe) o el paquete de Linux.':
+      'Download the Windows installer (.exe) or the Linux package.',
+  'Instálalo, ábrelo y vuelve aquí.': 'Install it, open it and come back here.',
+  'El teléfono y el PC deben estar en la misma red Wi-Fi.':
+      'The phone and the PC must be on the same Wi-Fi network.',
+  'Abre Alero en el PC.': 'Open Alero on the PC.',
+  'En el PC, entra en Dispositivos: verás un código QR.':
+      'On the PC, go to Devices: you will see a QR code.',
+  'Pulsa «Escanear código QR» y confirma en el PC.':
+      'Tap "Scan QR code" and confirm on the PC.',
+  'Ya lo instalé': 'I installed it',
+  'Escanear código QR': 'Scan QR code',
+  'Emparejar desde la lista': 'Pair from the list',
   'Alero · componentes nativos': 'Alero · native components',
   '999+ elementos': '999+ items',
   '{} elementos': '{} items',

@@ -282,8 +282,11 @@ void main() {
     }
     expect(find.text('3 archivos finalizados'), findsOneWidget);
     expect(find.text('Enviado a Pixel'), findsOneWidget);
-    await t.pump(const Duration(seconds: 20));
-    expect(find.text('3 archivos finalizados'), findsOneWidget);
+    // A send that went well closes by itself too.
+    for (var i = 0; i < 20; i++) {
+      await t.pump(const Duration(milliseconds: 400));
+    }
+    expect(find.byType(AlertDialog), findsNothing);
   });
 
   testWidgets('one mosaic for everything: later files join it, one button closes it', (

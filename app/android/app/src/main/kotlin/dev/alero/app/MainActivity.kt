@@ -361,6 +361,14 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {}
                     result.success(null)
                 }
+                "shareText" -> {
+                    (call.arguments as? String)?.let {
+                        try {
+                            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, it), null))
+                        } catch (_: Exception) {}
+                    }
+                    result.success(null)
+                }
                 "openUrl" -> {
                     // https only: this opens a browser, never an app-specific scheme.
                     val url = call.arguments as? String

@@ -330,7 +330,15 @@ impl Remote {
             }
             "pb.x.remote.media" => {
                 self.notice(engine, peer, crate::lang::t("controla este equipo", "is controlling this computer"));
-                sys::media_key(s("action"));
+                // "volume" comes with the level (0..100) from the phone's bar; the rest are keys.
+                match (s("action"), b["value"].as_f64()) {
+                    ("volume", Some(v)) => {
+                        // Like the system's own slider: moving it is asking to hear it.
+                        if sys::muted(false) == Some(true) { sys::set_muted(false, false); }
+                        sys::set_volume(v as f32 / 100.0);
+                    }
+                    (action, _) => { sys::media_key(action); }
+                }
             }
             "pb.x.remote.power" => {
                 self.notice(engine, peer, crate::lang::t("controla este equipo", "is controlling this computer"));
@@ -554,7 +562,7 @@ impl Remote {
                     }
                     ws.keys().cloned().collect()
                 };
-                let state = match sys::media_state() {
+                let mut state = match sys::media_state() {
                     Some(m) => {
                         let song = format!("{}|{}|{}", m.app, m.title, m.artist);
                         // Players often set the cover a moment after the title: retry while there is none.
@@ -572,6 +580,11 @@ impl Remote {
                     }
                     None => json!({"active": false}),
                 };
+                if let Some(v) = sys::volume() {
+                    state["volume"] = json!((v * 100.0).round() as i32);
+                    state["volumeMax"] = json!(100);
+                    state["muted"] = json!(sys::muted(false) == Some(true));
+                }
                 // Position moves every second by itself; compare the rest, and refresh the clock every 10 s.
                 let mut key = state.clone();
                 key.as_object_mut().map(|o| {

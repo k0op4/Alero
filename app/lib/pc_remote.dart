@@ -58,9 +58,9 @@ class PcRemote {
   void text(String peer, String text) =>
       _inOrder(peer, 'pb.x.remote.text', {'text': text});
 
-  /// volume_up, volume_down, mute, toggle, next, prev, stop.
-  void media(String peer, String action) =>
-      _go(peer, 'pb.x.remote.media', {'action': action});
+  /// volume_up, volume_down, mute, toggle, next, prev, stop, and volume with its level (0..100).
+  void media(String peer, String action, {int? value}) =>
+      _go(peer, 'pb.x.remote.media', {'action': action, 'value': ?value});
 
   /// lock, sleep. The caller asks the user first.
   void power(String peer, String action) =>

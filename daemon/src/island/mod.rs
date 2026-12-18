@@ -66,17 +66,21 @@ impl Exec for EngineExec {
         self.engine.transfer_source(id)
     }
 
+    fn copied(&self, seen: &mut u32) -> Option<String> {
+        crate::platform::copied_text(seen)
+    }
+
     fn run(&self, cmd: Cmd, ctx: &Ctx) -> Option<(bool, String, String)> {
         match cmd {
             Cmd::OpenApp => (self.show)(),
             Cmd::PcMedia(k) => {
                 crate::sys::media_key(k);
             }
-            Cmd::PhoneMedia(k) => return self.send(&ctx.target, "pb.x.media.cmd", json!({"action": k})),
+            Cmd::PhoneMedia(k) => return self.send(&ctx.phone, "pb.x.media.cmd", json!({"action": k})),
             Cmd::Respond { id, accept } => self.engine.respond_transfer(&id, accept),
             Cmd::Cancel(id) => self.engine.cancel_transfer(&id),
             Cmd::CallAction(a) => return self.send(&ctx.call_peer, "pb.x.call.cmd", json!({"action": a})),
-            Cmd::Phone { what, body } => return self.send(&ctx.target, &format!("pb.x.phone.{what}"), body),
+            Cmd::Phone { what, body } => return self.send(&ctx.phone, &format!("pb.x.phone.{what}"), body),
             Cmd::CopyText(text) => crate::platform::set_clipboard(&text),
             Cmd::SendClipboard => {
                 let text = crate::platform::get_clipboard();
@@ -100,10 +104,10 @@ impl Exec for EngineExec {
             }
             // A background question: if it fails, the phone's next change brings the state anyway.
             Cmd::AskMedia => {
-                let _ = self.send(&ctx.target, "pb.x.media.request", json!({}));
+                let _ = self.send(&ctx.phone, "pb.x.media.request", json!({}));
             }
             Cmd::App(what) => {
-                let Some(p) = &ctx.target else {
+                let Some(p) = &ctx.phone else {
                     return Some((false, t("Sin teléfono conectado", "No phone connected").into(), String::new()));
                 };
                 (self.app)(p, what);
@@ -111,7 +115,7 @@ impl Exec for EngineExec {
             Cmd::PcSeek(ms) => {
                 crate::sys::media_seek(ms);
             }
-            Cmd::PhoneSeek(ms) => return self.send(&ctx.target, "pb.x.media.cmd", json!({"action": "seek", "position": ms})),
+            Cmd::PhoneSeek(ms) => return self.send(&ctx.phone, "pb.x.media.cmd", json!({"action": "seek", "position": ms})),
             Cmd::PcVolume(v) => {
                 crate::sys::set_volume(v);
             }

@@ -228,6 +228,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
         : AdbConnectionPanel(
             hub: hub,
             phone:
+                hub.activePhone ??
+                (hub.pickedPeer != null && hub.info[hub.pickedPeer!.id]?.phone == true ? hub.pickedPeer : null) ??
                 hub.connectedPhone ??
                 paired
                     .where((p) => hub.info[p.id]?.phone == true)

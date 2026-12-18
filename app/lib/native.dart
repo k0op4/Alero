@@ -109,15 +109,17 @@ class Native {
   static Future<void> vaultDrop(String id) =>
       _ch.invokeMethod('vaultDrop', id);
   static final lock = ValueNotifier(false);
+  static MethodChannel get _lockCh => Platform.isIOS ? _io : _ch;
+  static final _hasLock = _android || Platform.isIOS;
   static Future<void> loadLock() async {
     lock.value =
-        _android && (await _ch.invokeMethod<bool>('lockEnabled') ?? false);
+        _hasLock && (await _lockCh.invokeMethod<bool>('lockEnabled') ?? false);
   }
 
   static Future<bool> authenticate() async =>
-      !_android || (await _ch.invokeMethod<bool>('authenticate') ?? false);
+      !_hasLock || (await _lockCh.invokeMethod<bool>('authenticate') ?? false);
   static Future<bool> setLock(bool on) async {
-    final ok = await _ch.invokeMethod<bool>('setLock', on) ?? false;
+    final ok = await _lockCh.invokeMethod<bool>('setLock', on) ?? false;
     if (ok) lock.value = on;
     return ok;
   }
@@ -197,6 +199,9 @@ class Native {
   static Future<void> openFile(String path, {String? id}) async {
     if (_android) {
       await _ch.invokeMethod('openFile', {'path': path, 'id': id});
+    } else if (Platform.isIOS) {
+      // The share sheet: open in another app or save to Files.
+      await const MethodChannel('pb/ios').invokeMethod('shareFile', path);
     } else if (runsCode(path)) {
       // A file another device sent is never run from here: it is shown in its folder, and running it stays
       // a deliberate act of the user in the system's own file manager.
@@ -228,13 +233,41 @@ class Native {
     }
   }
 
+  /// iOS: name, model, system version and battery of this iPhone (AppDelegate.swift); empty if it cannot say.
+  static Future<Map<String, Object?>> iosInfo() async {
+    if (!Platform.isIOS) return const {};
+    try {
+      final m = await _io.invokeMapMethod<String, Object?>('info');
+      return m ?? const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static const _io = MethodChannel('pb/ios');
+
+  /// iOS: the system photo picker (no permission). Paths of copies (HEIC arrives as JPEG); empty if cancelled.
+  static Future<List<String>> pickPhotos() async {
+    if (!Platform.isIOS) return const [];
+    return await _io.invokeListMethod<String>('pickPhotos') ?? const [];
+  }
+
+  /// iOS: one photo from the camera as a JPEG in a temporary folder; null if cancelled or there is no camera.
+  static Future<String?> takePhoto() async =>
+      Platform.isIOS ? _io.invokeMethod<String>('takePhoto') : null;
+
+  /// iOS: a photo shrunk to a small JPEG (the wallpaper the computer draws inside this iPhone).
+  static Future<Uint8List?> scaleJpeg(String path) async =>
+      Platform.isIOS ? _io.invokeMethod<Uint8List>('scaleJpeg', path) : null;
+
   static Future<String> deviceName() async {
     if (_android) {
       return await _ch.invokeMethod<String>('deviceName') ?? 'Android';
     }
+    if (Platform.isIOS) return '${(await iosInfo())['name'] ?? 'iPhone'}';
     return Platform.environment['COMPUTERNAME'] ??
         Platform.environment['HOSTNAME'] ??
-        (Platform.isLinux ? Platform.localHostname : tx('Ordenador'));
+        (Platform.isLinux || Platform.isIOS ? Platform.localHostname : tx('Ordenador'));
   }
 
   static Future<List<Picked>> pickFiles() async {
@@ -250,10 +283,10 @@ class Native {
 
   /// Desktop: a folder chosen with the system dialog, or null.
   static Future<String?> pickFolder() async =>
-      _android ? null : getDirectoryPath(confirmButtonText: tx('Enviar'));
+      !pc ? null : getDirectoryPath(confirmButtonText: tx('Enviar'));
 
   /// Windows: owner explicitly shares this folder with paired phones.
-  static Future<String?> pickSharedPcFolder() async => _android
+  static Future<String?> pickSharedPcFolder() async => !pc
       ? null
       : getDirectoryPath(confirmButtonText: tx('Compartir carpeta'));
 
@@ -383,9 +416,12 @@ class Native {
   static Future<void> openDevSettings() async =>
       _android ? _ch.invokeMethod('openDevSettings') : null;
 
-  /// Android: scans a QR with the camera (ZXing, no Google services). null if cancelled.
-  static Future<String?> scanQr() async =>
-      _android ? _ch.invokeMethod<String>('scanQr') : null;
+  /// Android: scans a QR with the camera (ZXing, no Google services); iOS: AVFoundation. null if cancelled.
+  static Future<String?> scanQr() async => _android
+      ? _ch.invokeMethod<String>('scanQr')
+      : Platform.isIOS
+      ? _io.invokeMethod<String>('scanQr')
+      : null;
 
   /// Android: pick an image (no permission: the system picker) to show as this phone's wallpaper on the computer.
   static Future<bool> pickWallpaper() async =>
@@ -401,9 +437,17 @@ class Native {
   static Future<String?> deviceInfo() async =>
       _android ? _ch.invokeMethod<String>('deviceInfo') : null;
 
+  /// Android's share sheet with a text (to send a link to another device).
+  static Future<void> shareText(String text) async => _android
+      ? _ch.invokeMethod('shareText', text)
+      : Platform.isIOS
+      ? const MethodChannel('pb/ios').invokeMethod('shareText', text)
+      : null;
+
   /// Opens an https page in the browser.
   static Future<void> openUrl(String url) async {
     if (_android) return _ch.invokeMethod('openUrl', url);
+    if (Platform.isIOS) return const MethodChannel('pb/ios').invokeMethod('openUrl', url);
     await Process.start(Platform.isWindows ? 'explorer' : 'xdg-open', [url]);
   }
 
@@ -445,7 +489,9 @@ class Native {
     // Fire and forget: an alert that cannot be shown (no window yet, tests) must not surface as an error later.
     final f = _android
         ? _ch.invokeMethod<void>('alert', {'title': title, 'text': text})
-        : showWindow();
+        : pc
+        ? showWindow()
+        : Future<void>.value(); // iOS: no notifications of its own yet
     f.catchError((Object _) {});
   }
 
@@ -456,7 +502,7 @@ class Native {
 
   /// Desktop: closing the window ends this process; the engine keeps running in the tray daemon.
   static Future<void> initDesktop() async {
-    if (_android) return;
+    if (!pc) return;
     await windowManager.ensureInitialized();
     await windowManager.waitUntilReadyToShow(
       const WindowOptions(

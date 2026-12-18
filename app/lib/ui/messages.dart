@@ -39,17 +39,18 @@ class _MessagesScreenState extends State<MessagesScreen> {
   /// The connected phone; during a brief drop, the same phone while it stays paired, so the open chat and the
   /// text being typed survive a reconnection.
   pb.Peer? get _phone {
-    final live = hub.peers
-        .where(
-          (p) =>
-              p.trusted &&
-              p.state == pb.PeerState.connected &&
-              hub.info[p.id]?.phone == true,
-        )
-        .firstOrNull;
+    final live = hub.activePhone;
     if (live != null) _lastPhone = live.id;
+    final picked = hub.pickedPeer;
     return live ??
-        hub.peers.where((p) => p.trusted && p.id == _lastPhone).firstOrNull;
+        hub.peers
+            .where(
+              (p) =>
+                  p.trusted &&
+                  p.id == _lastPhone &&
+                  (picked == null || picked.id == p.id),
+            )
+            .firstOrNull;
   }
 
   @override

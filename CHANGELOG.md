@@ -1,5 +1,24 @@
 # Cambios
 
+## 3.1.4 (3.1.4) — 2026-12-17
+
+### New
+
+- **First-run setup on the phone:** it now starts by getting Alero onto the computer, with the download link to send, copy or open, then goes through permissions and pairing with the QR code. The buttons stay at the bottom of the screen on every step, and the empty home screen shows the same link.
+- **Computer volume slider** under Reproduciendo on Android, with mute. The icon shows what is really heard. The computer needs 3.1.4 too; with an older one the volume buttons stay.
+- **Alero Island:** a Portapapeles page with the computer's recent clipboard history (Windows and Linux; password managers are left out).
+- **First-run setup:** animated steps, in light and dark themes.
+- **Each device shows its own things.** Mensajes, Llamadas, Notificaciones, Fotos, Explorador and the unread counters follow the device picked in Inicio, instead of always showing the first connected phone. A computer, or a phone that does not share those, says so instead of showing another device's data.
+- **A back cover for every phone.** Phones without a verified photo get a drawn back cover in the sidebar and in Alero Island, so every device has one.
+
+### Fixes
+
+- **Alero Island:** switching devices also works between computers. Without a phone connected it offers this computer and the others, and files and the clipboard go to the chosen one.
+- **Sending:** the finished window closes by itself, as it already did when receiving.
+- **Android:** switching tabs quickly no longer draws one page over the other.
+- **Android:** the call card of Claude and other AI voice apps no longer stays on the computer's island after hanging up (the wait for a replacement notification is now bounded).
+- **Sending to a phone after a reconnect:** the engine binds its listening port again if the system closes it, so a computer's send no longer fails with "connection refused" once the phone has reconnected.
+
 ## 3.1.3 (3.1.3) — 2026-12-08
 
 ### New

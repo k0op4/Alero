@@ -1,0 +1,1 @@
+Configuración inicial que te ayuda a instalar Alero en tu PC y emparejarlo, barra de volumen del PC, y arreglos al enviar, al cambiar de pestaña y en Alero Island entre ordenadores.

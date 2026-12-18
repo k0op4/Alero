@@ -136,6 +136,11 @@ impl Notif {
     }
 }
 
+/// Entries the clipboard history keeps, all of them on its page.
+pub const CLIPS: usize = 6;
+/// A longer copy is left out: cut, it would no longer be what was copied.
+const CLIP_MAX: usize = 100_000;
+
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub text: String,
@@ -234,9 +239,11 @@ pub struct Model {
     pub now: f64,
     pub notifs: VecDeque<Notif>,
     pub clips: VecDeque<Clip>,
+    /// What the island itself just put back on the clipboard: it is not a new copy.
+    pub echo: Option<String>,
     pub phone_media: Option<Media>,
     pub pc_media: Option<Media>,
-    /// The phone the buttons talk to (the one the user picked, else the first one connected).
+    /// The device picked with the switch (none: the first phone connected, else this computer).
     pub chosen: Option<String>,
     icons: HashMap<String, Image>,
     media_key: String,
@@ -320,24 +327,47 @@ impl Model {
         self.peers.iter().filter(|p| p.trusted && p.state == PeerState::Connected && self.info.get(&p.id).is_some_and(|i| i.phone)).collect()
     }
 
-    /// The phone the island acts on.
-    pub fn target(&self) -> Option<&PeerView> {
+    pub fn is_phone(&self, id: &str) -> bool {
+        self.info.get(id).is_some_and(|i| i.phone)
+    }
+
+    /// What the switch goes through: the phones, then the other computers. Without a phone this computer
+    /// (None) comes first.
+    pub fn choices(&self) -> Vec<Option<&PeerView>> {
         let phones = self.phones();
-        self.chosen.as_ref().and_then(|c| phones.iter().find(|p| &p.id == c).copied()).or_else(|| phones.first().copied())
+        let computers = self.peers.iter().filter(|p| p.trusted && p.state == PeerState::Connected && self.info.get(&p.id).is_some_and(|i| !i.phone));
+        let this = phones.is_empty().then_some(None);
+        this.into_iter().chain(phones.iter().copied().chain(computers).map(Some)).collect()
+    }
+
+    /// The device files and the clipboard go to. None: this computer.
+    pub fn target(&self) -> Option<&PeerView> {
+        let all = self.choices();
+        all.iter().flatten().find(|p| Some(&p.id) == self.chosen.as_ref()).copied().or_else(|| all.first().copied().flatten())
+    }
+
+    /// The phone the phone's own controls talk to, also while a computer is picked.
+    pub fn phone_target(&self) -> Option<&PeerView> {
+        self.target().filter(|p| self.is_phone(&p.id)).or_else(|| self.phones().first().copied())
+    }
+
+    pub fn phone_target_id(&self) -> Option<String> {
+        self.phone_target().map(|p| p.id.clone())
     }
 
     pub fn target_id(&self) -> Option<String> {
         self.target().map(|p| p.id.clone())
     }
 
-    /// Moves to the next connected phone (when there are several).
+    /// Moves to the next choice (when there are several).
     pub fn cycle_target(&mut self) {
-        let ids: Vec<String> = self.phones().iter().map(|p| p.id.clone()).collect();
+        let ids: Vec<Option<String>> = self.choices().iter().map(|p| p.map(|p| p.id.clone())).collect();
         if ids.len() < 2 {
             return;
         }
-        let cur = self.target_id().and_then(|t| ids.iter().position(|i| *i == t)).unwrap_or(0);
-        self.chosen = Some(ids[(cur + 1) % ids.len()].clone());
+        let now = self.target_id();
+        let cur = ids.iter().position(|i| *i == now).unwrap_or(0);
+        self.chosen = ids[(cur + 1) % ids.len()].clone();
     }
 
     pub fn icon(&self, pkg: &str) -> Option<&Image> {
@@ -351,6 +381,18 @@ impl Model {
     #[allow(dead_code)]
     pub fn running(&self) -> impl Iterator<Item = &Xfer> {
         self.xfers.iter().filter(|x| x.state == XState::Running)
+    }
+
+    /// A copy made on this computer: newest first, each text once. False when there is nothing to show.
+    pub fn copied_here(&mut self, text: String) -> bool {
+        let same = |a: &str, b: &str| a.replace("\r\n", "\n") == b.replace("\r\n", "\n");
+        if self.echo.take().is_some_and(|e| same(&e, &text)) || text.trim().is_empty() || text.len() > CLIP_MAX || self.clips.front().is_some_and(|c| same(&c.text, &text)) {
+            return false;
+        }
+        self.clips.retain(|c| !same(&c.text, &text));
+        self.clips.push_front(Clip { text, from: String::new() });
+        self.clips.truncate(CLIPS);
+        true
     }
 
     /// Updates the state from one engine event. The returned notices say what the user should be shown.
@@ -559,7 +601,7 @@ impl Model {
                 }
                 let from = self.peers.iter().find(|p| p.id == peer).map(|p| p.name.clone()).unwrap_or_default();
                 self.clips.push_front(Clip { text, from });
-                self.clips.truncate(8);
+                self.clips.truncate(CLIPS);
                 Some(Notice::Clip)
             }
             "pb.x.media.state" => {
@@ -646,6 +688,29 @@ mod tests {
 
     fn msg(peer: &str, kind: &str, body: Value) -> Event {
         Event::Message { peer_id: peer.into(), kind: kind.into(), body }
+    }
+
+    #[test]
+    fn the_switch_reaches_other_computers() {
+        let mut m = Model::default();
+        for id in ["pc1", "pc2"] {
+            m.feed(&Event::PeerChanged { peer: peer(id, true) });
+            m.feed(&msg(id, "pb.x.info", json!({"kind":"desktop","battery":{"level":-1}})));
+        }
+        assert_eq!(m.choices().len(), 3, "this computer and the two others");
+        assert!(m.target().is_none(), "this computer until another is picked");
+        m.cycle_target();
+        assert_eq!(m.target_id().as_deref(), Some("pc1"));
+        assert!(m.phone_target().is_none());
+        m.cycle_target();
+        m.cycle_target();
+        assert!(m.target().is_none(), "round to this computer");
+        m.feed(&Event::PeerChanged { peer: peer("a", true) });
+        m.feed(&msg("a", "pb.x.info", json!({"kind":"phone","battery":{"level":50}})));
+        assert_eq!(m.target_id().as_deref(), Some("a"), "a phone is the default");
+        m.cycle_target();
+        assert_eq!(m.target_id().as_deref(), Some("pc1"));
+        assert_eq!(m.phone_target_id().as_deref(), Some("a"), "phone controls stay on the phone");
     }
 
     #[test]
@@ -852,6 +917,28 @@ mod tests {
         assert_eq!(m.notifs[0].title, "Ana");
         m.feed(&msg("a", "pb.x.notif.posted", json!({"key":"j","app":"Gmail","title":"B","text":"c","avatar":""})));
         assert!(m.notifs[0].avatar.is_none());
+    }
+
+    #[test]
+    fn copies_made_here_join_the_history_once() {
+        let mut m = Model::default();
+        assert!(m.copied_here("uno".into()));
+        assert!(m.copied_here("dos".into()));
+        // The same again (also what a phone sent and the app then put on the clipboard) adds nothing.
+        assert!(!m.copied_here("dos".into()));
+        assert!(!m.copied_here("  \n".into()));
+        assert!(!m.copied_here("x".repeat(CLIP_MAX + 1)));
+        // An old one copied again moves to the top.
+        assert!(m.copied_here("uno".into()));
+        assert_eq!(m.clips.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["uno", "dos"]);
+        // Picked in the island: the order stays, and only that one time.
+        m.echo = Some("dos".into());
+        assert!(!m.copied_here("dos".into()));
+        assert!(m.copied_here("dos".into()));
+        for i in 0..10 {
+            m.copied_here(i.to_string());
+        }
+        assert_eq!(m.clips.len(), CLIPS);
     }
 
     #[test]

@@ -101,6 +101,7 @@ class DeviceImages {
   DeviceImages(this._dir, {this._fetch = httpFetch, DateTime Function()? now})
     : _now = now ?? DateTime.now;
   final Future<Directory> Function() _dir;
+  Future<Directory> dir() => _dir();
   final Fetch _fetch;
   final DateTime Function() _now;
   Map<String, Map<String, Object?>>? _index;

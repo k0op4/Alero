@@ -10,6 +10,8 @@ import 'package:pb_app/fs_client.dart';
 import 'package:pb_app/hub.dart';
 import 'package:pb_app/remote.dart';
 import 'package:pb_app/src/rust/api/engine.dart' as pb;
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:pb_app/ui/icon.dart' as ui;
 import 'package:pb_app/ui/home.dart';
 import 'package:pb_app/ui/media.dart';
 import 'package:pb_app/ui/notifications.dart';
@@ -364,6 +366,74 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('a new phone is told to install Alero on the computer', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 720);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final was = isPhone;
+    isPhone = true;
+    addTearDown(() => isPhone = was);
+    final hub = TestHub()..name = 'Equipo';
+    await tester.pumpWidget(
+      MaterialApp(theme: testTheme, home: SetupScreen(hub, onDone: (_) {})),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continuar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Instala Alero en tu PC'), findsOneWidget);
+    expect(find.byType(PcDownload), findsOneWidget);
+    expect(find.text('Paso 2 de 4'), findsOneWidget);
+    // The long list of permissions never pushes the next step out of sight.
+    await tester.tap(find.text('Ya lo instalé').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Paso 3 de 4'), findsOneWidget);
+    expect(find.text('Continuar').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('the computer volume icon says what is heard', (tester) async {
+    final hub = connected();
+    Future<void> show(int volume, bool muted) async {
+      hub.media[peer.id] = MediaState({
+        'active': false,
+        'volume': volume,
+        'volumeMax': 100,
+        'muted': muted,
+      });
+      await tester.pumpWidget(
+        screen(
+          MediaPanel(
+            hub,
+            peer.id,
+            key: ValueKey('$volume $muted'),
+            computer: true,
+            hideInactive: false,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    for (final (volume, muted, icon) in [
+      (60, false, FluentIcons.speaker_2_24_regular),
+      (20, false, FluentIcons.speaker_1_24_regular),
+      (60, true, FluentIcons.speaker_mute_24_regular),
+      (0, false, FluentIcons.speaker_mute_24_regular),
+    ]) {
+      await show(volume, muted);
+      expect(
+        find.byWidgetPredicate((w) => w is ui.Icon && w.icon == icon),
+        findsOneWidget,
+        reason: '$volume muted=$muted',
+      );
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('device name stays aligned at phone and desktop widths', (
     tester,

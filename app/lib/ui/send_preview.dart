@@ -203,7 +203,7 @@ class _TransferState extends State<_Transfer> {
         : Navigator.of(context).removeRoute(r);
   }
 
-  /// A receipt that went well closes by itself: having to press Cerrar every time is a chore.
+  /// A transfer that went well, either way, closes by itself: having to press Cerrar every time is a chore.
   Timer? _autoClose;
   static const autoCloseAfter = Duration(seconds: 5);
 
@@ -224,7 +224,7 @@ class _TransferState extends State<_Transfer> {
       final ok = done.where((d) => d.ok).toList();
       final last = ok.lastOrNull;
       // Failures stay on screen so they are read.
-      if (finished && b.incoming && ok.length == done.length) {
+      if (finished && ok.length == done.length) {
         _autoClose ??= Timer(autoCloseAfter, _close);
       } else {
         // A batch that joined after the end starts the wait again once it is over.
@@ -714,7 +714,7 @@ class _Arrived extends StatelessWidget {
     final picture = fileKind(name) == FileKind.image;
     // A received picture keeps its room from the start and fades in when decoded: the dialog never jumps.
     // On a phone a received file lands as its type's tile; the picture is one tap away (Abrir).
-    final phone = Platform.isAndroid && d.x.incoming;
+    final phone = isMobileOs && d.x.incoming;
     final Widget? image = phone
         ? null
         : picture && d.x.incoming

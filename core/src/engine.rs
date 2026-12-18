@@ -13,7 +13,7 @@
 //! fine for a handful of devices; revisit if the engine ever serves many peers.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1330,11 +1330,26 @@ impl Engine {
         });
         let me = inner.clone();
         thread::spawn(move || {
-            for c in listener.incoming() {
+            let mut listener = listener;
+            loop {
+                let c = next_conn(&listener, port);
                 if me.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let Ok(tcp) = c else { continue };
+                let tcp = match c {
+                    Ok(t) => t,
+                    Err(e) => {
+                        // The socket is gone (iOS closes a suspended app's): bind again, or nobody can dial in.
+                        me.log(format!("listener lost ({e}); binding TCP {port} again"));
+                        match rebind(listener, port, &me.stop) {
+                            Some(l) => {
+                                listener = l;
+                                continue;
+                            }
+                            None => break,
+                        }
+                    }
+                };
                 let (Ok(ip), Ok(cut)) = (tcp.peer_addr().map(|a| a.ip()), tcp.try_clone()) else { continue };
                 if !admit(&mut lk(&me.unproven), ip) {
                     continue; // shortcut: per-address cap; many addresses together can still fill the total
@@ -1715,6 +1730,76 @@ fn unadmit(m: &mut HashMap<IpAddr, usize>, ip: IpAddr) {
         if *n == 0 {
             m.remove(&ip);
         }
+    }
+}
+
+/// The next connection to the listener. Errors mean the listening socket is no longer usable.
+#[cfg(not(target_os = "ios"))]
+fn next_conn(l: &TcpListener, _port: u16) -> io::Result<TcpStream> {
+    loop {
+        match l.accept() {
+            Ok((s, _)) => return Ok(s),
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// iOS closes the listening socket of a suspended app and the pending accept never learns of it: the phone keeps
+/// dialing out, but a computer's connection to it is refused (a send from the PC fails after a reconnect). So the
+/// wait is polled and, every 3 s, the port is tried from inside: a refusal is an error and the caller binds again.
+#[cfg(target_os = "ios")]
+fn next_conn(l: &TcpListener, port: u16) -> io::Result<TcpStream> {
+    l.set_nonblocking(true)?;
+    let mut idle = 0u32;
+    loop {
+        match l.accept() {
+            Ok((s, from)) => {
+                if from.ip().is_loopback() {
+                    continue; // our own probe
+                }
+                s.set_nonblocking(false)?;
+                return Ok(s);
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(100));
+                idle += 1;
+                if idle % 30 == 0 && TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_err() {
+                    return Err(io::ErrorKind::NotConnected.into());
+                }
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Closes the dead listener and binds the port again, trying every second; None when the engine stops meanwhile.
+fn rebind(old: TcpListener, port: u16, stop: &AtomicBool) -> Option<TcpListener> {
+    drop(old);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Ok(l) = TcpListener::bind(("0.0.0.0", port)) {
+            return Some(l);
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod rebind_tests {
+    use super::*;
+
+    #[test]
+    fn rebind_listens_on_the_same_port_again() {
+        let old = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = old.local_addr().unwrap().port();
+        let stop = AtomicBool::new(false);
+        let fresh = rebind(old, port, &stop).expect("binds again");
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+        assert_eq!(fresh.local_addr().unwrap().port(), port);
     }
 }
 

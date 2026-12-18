@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -289,6 +290,82 @@ pub fn get_clipboard() -> String {
         }
     }
     String::new()
+}
+
+/// The latest copy the watcher saw, numbered, and whether the island asked since the last look.
+static COPIED: Mutex<(u32, String)> = Mutex::new((0, String::new()));
+static COPIES_WANTED: AtomicBool = AtomicBool::new(false);
+/// How a password manager marks what history tools must leave alone (KeePassXC, Plasma).
+const SECRET: &str = "x-kde-passwordManagerHint";
+
+/// What was copied since `seen`, for the island's history. The clipboard is read on a thread of its own: the
+/// program that owns it may be slow to answer.
+pub fn copied_text(seen: &mut u32) -> Option<String> {
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    COPIES_WANTED.store(true, Ordering::Relaxed);
+    WATCH.call_once(|| {
+        std::thread::spawn(if is_wayland() { watch_wayland } else { watch_x11 });
+    });
+    let last = COPIED.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == *seen {
+        return None;
+    }
+    *seen = last.0;
+    Some(last.1.clone())
+}
+
+fn publish(text: String) {
+    if !text.is_empty() {
+        let mut last = COPIED.lock().unwrap_or_else(|e| e.into_inner());
+        *last = (last.0.wrapping_add(1), text);
+    }
+}
+
+/// `wl-paste --watch` (the data-control protocol: KDE and wlroots) runs the script at every copy. GNOME has no such
+/// protocol and asking again and again would steal the focus there, so it gets no history of its own copies.
+fn watch_wayland() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
+    // One NUL-ended text per copy; more than the history keeps is not worth passing on.
+    const SCRIPT: &str = r#"case $("$0" --list-types) in *x-kde-passwordManagerHint*) cat >/dev/null;; *) head -c 100001; cat >/dev/null; printf '\0';; esac"#;
+    let Some(paste) = which("wl-paste") else { return };
+    let mut watch = Command::new(&paste);
+    watch.args(["--type", "text", "--watch", "sh", "-c", SCRIPT]).arg(&paste).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // It ends with the daemon, not as an orphan that waits for the next copy.
+    unsafe {
+        watch.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let Ok(mut child) = watch.spawn() else { return };
+    let Some(out) = child.stdout.take() else { return };
+    for text in BufReader::new(out).split(0) {
+        let Ok(text) = text else { break };
+        publish(String::from_utf8_lossy(&text).into_owned());
+    }
+    let _ = child.wait();
+}
+
+/// X11 tells no one about a copy without a window of one's own: asked twice a second, only while the island wants it.
+/// shortcut: one xclip per look; XFixes selection events if it ever shows in the CPU use.
+fn watch_x11() {
+    let mut seen = String::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        if !COPIES_WANTED.swap(false, Ordering::Relaxed) {
+            continue;
+        }
+        let text = get_clipboard();
+        if text == seen {
+            continue;
+        }
+        seen.clone_from(&text);
+        let secret = which("xclip").and_then(|p| Command::new(p).args(["-selection", "clipboard", "-t", "TARGETS", "-out"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()).is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains(SECRET));
+        if !secret {
+            publish(text);
+        }
+    }
 }
 
 /// Copies text to the clipboard with the first tool that works: wl-copy on Wayland, then xclip, then xsel.

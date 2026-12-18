@@ -110,7 +110,10 @@ pub enum Msg {
 
 /// What the executor needs to know to address a command.
 pub struct Ctx {
+    /// Files and the clipboard go here (a phone or another computer).
     pub target: Option<String>,
+    /// The phone's own controls (media, torch…).
+    pub phone: Option<String>,
     pub call_peer: Option<String>,
 }
 
@@ -120,6 +123,10 @@ pub trait Exec {
     fn run(&self, cmd: Cmd, ctx: &Ctx) -> Option<(bool, String, String)>;
     /// The file a running send reads from, to preview it (None: unknown, or it is not a plain file).
     fn source(&self, _id: &str) -> Option<PathBuf> {
+        None
+    }
+    /// Text copied on this computer since `seen`, if the system says.
+    fn copied(&self, _seen: &mut u32) -> Option<String> {
         None
     }
 }
@@ -455,6 +462,8 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
     let (adb_tx, adb_rx) = std::sync::mpsc::channel::<super::adb::Req>();
     super::adb::spawn(adb_rx, tx.clone());
     let mut adb_at: Option<Instant> = None;
+    let mut clip_at = Instant::now();
+    let mut clip_seen = 0u32;
     let mut devices_seen: Option<std::time::SystemTime> = None;
 
     loop {
@@ -547,6 +556,14 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f32().min(0.25);
         last_tick = now;
+
+        // What is copied on this computer joins the island's history; with the module off nothing is read.
+        if cfg.modules.clipboard && clip_at.elapsed() >= Duration::from_millis(500) {
+            clip_at = now;
+            if let Some(text) = exec.copied(&mut clip_seen) {
+                island.copied_on_pc(text);
+            }
+        }
 
         // ------------------------------------------------------------------------------ pointer
         if monitors_at.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
@@ -692,7 +709,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
 
         // ------------------------------------------------------------------------------ adb
         // Asked only while the controls are on screen, every 5 s (the app's own rhythm).
-        let adb_peer = island.model.target().map(|p| (p.id.clone(), p.addr.rsplit_once(':').map_or(String::new(), |(ip, _)| ip.to_string())));
+        let adb_peer = island.model.phone_target().map(|p| (p.id.clone(), p.addr.rsplit_once(':').map_or(String::new(), |(ip, _)| ip.to_string())));
         if island.wants_adb() {
             if let Some((peer, ip)) = &adb_peer {
                 if adb_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
@@ -725,7 +742,7 @@ pub fn run(mut host: Box<dyn Host>, rx: Receiver<Msg>, tx: Sender<Msg>, data: Pa
         // ------------------------------------------------------------------------------ commands
         let cmds = island.take_cmds();
         if !cmds.is_empty() {
-            let ctx = Ctx { target: island.model.target_id(), call_peer: island.model.call().map(|(p, _)| p.clone()) };
+            let ctx = Ctx { target: island.model.target_id(), phone: island.model.phone_target_id(), call_peer: island.model.call().map(|(p, _)| p.clone()) };
             for c in cmds {
                 match c {
                     Cmd::Beep => host.beep(),

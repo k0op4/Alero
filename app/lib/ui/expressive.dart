@@ -546,7 +546,9 @@ class PhoneCover extends StatelessWidget {
       image: true,
       label: tr('Tapa trasera de {}', [look?.name ?? label]),
       child: Tooltip(
-        message: file == null ? '' : tr('Imagen: {}', [look!.credit]),
+        message: file == null || look!.credit.isEmpty
+            ? ''
+            : tr('Imagen: {}', [look!.credit]),
         child: AnimatedSwitcher(
           duration: motion(context, const Duration(milliseconds: 300)),
           child: file == null

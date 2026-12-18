@@ -724,7 +724,7 @@ impl Island {
 
     /// The controls page is this computer's: always without a phone, else the one the switch picked. Needs `modules.pc`.
     fn controls_pc(&self) -> bool {
-        self.cfg.modules.pc && (self.model.target().is_none() || self.ui.controls_pc)
+        self.cfg.modules.pc && (self.model.phone_target().is_none() || self.ui.controls_pc)
     }
 
     /// Also while closed: the compact island shows what is playing.
@@ -800,7 +800,7 @@ impl Island {
             v.push(Live::Lyric);
         }
         if self.clock < self.charge_until {
-            if let Some(i) = self.model.target().and_then(|p| self.model.info.get(&p.id)) {
+            if let Some(i) = self.model.phone_target().and_then(|p| self.model.info.get(&p.id)) {
                 v.push(Live::Charging(i.battery));
             }
         }
@@ -1009,7 +1009,7 @@ impl Island {
 
     fn go_tab(&mut self, p: Page) {
         self.ui.tab = p;
-        if p == Page::Controls && self.model.target().is_some() {
+        if p == Page::Controls && self.model.phone_target().is_some() {
             self.ui.controls_pc = true;
         }
         self.go(View::Page(p));
@@ -1104,7 +1104,7 @@ impl Island {
         if self.media_line().is_some_and(|(_, pc)| pc) {
             self.ui.pc_volume
         } else {
-            self.model.target_id().and_then(|id| self.model.phone.get(&id)).map(|p| p.media as f32 / p.media_max.max(1) as f32)
+            self.model.phone_target_id().and_then(|id| self.model.phone.get(&id)).map(|p| p.media as f32 / p.media_max.max(1) as f32)
         }
     }
 
@@ -1119,7 +1119,7 @@ impl Island {
                 self.cmds.push(Cmd::PcVolume(v));
             }
         } else {
-            let max = self.model.target_id().and_then(|id| self.model.phone.get(&id)).map_or(15, |p| p.media_max);
+            let max = self.model.phone_target_id().and_then(|id| self.model.phone.get(&id)).map_or(15, |p| p.media_max);
             let value = (v * max as f32).round() as i32;
             if first || self.clock - self.last_slider >= 0.066 {
                 self.last_slider = self.clock;
@@ -1531,7 +1531,7 @@ impl Island {
     fn slide(&mut self, i: usize, x: f32, first: bool) {
         let r = self.hits[i].r;
         let v = ((x - r.x) / r.w).clamp(0.0, 1.0);
-        let max = self.model.target_id().and_then(|id| self.model.phone.get(&id)).map_or(15, |p| p.media_max);
+        let max = self.model.phone_target_id().and_then(|id| self.model.phone.get(&id)).map_or(15, |p| p.media_max);
         let value = (v * max as f32).round() as i32;
         // The phone is asked at most ~15 times a second while dragging.
         if !first && self.clock - self.last_slider < 0.066 {
@@ -1545,7 +1545,7 @@ impl Island {
 
     fn set_volume(&mut self, value: i32) {
         self.cmds.push(Cmd::Phone { what: "volume", body: json!({"stream": "media", "value": value}) });
-        if let Some(p) = self.model.target_id().and_then(|id| self.model.phone.get_mut(&id)) {
+        if let Some(p) = self.model.phone_target_id().and_then(|id| self.model.phone.get_mut(&id)) {
             p.media = value;
         }
         self.dirty = true;
@@ -1554,7 +1554,7 @@ impl Island {
     pub fn release(&mut self) {
         let down = self.pressed.take();
         if let Some(v) = self.slide_unsent.take() {
-            if self.model.target_id().and_then(|id| self.model.phone.get(&id)).map(|p| p.media) != Some(v) {
+            if self.model.phone_target_id().and_then(|id| self.model.phone.get(&id)).map(|p| p.media) != Some(v) {
                 self.set_volume(v);
             }
         }
@@ -1763,7 +1763,7 @@ impl Island {
             return;
         }
         self.wheel_acc -= step;
-        if let Some(id) = self.model.target_id() {
+        if let Some(id) = self.model.phone_target_id() {
             let (cur, max) = self.model.phone.get(&id).map_or((0, 15), |p| (p.media, p.media_max));
             self.set_volume((cur + step as i32).clamp(0, max));
         }
@@ -1865,7 +1865,7 @@ impl Island {
                 self.cmds.push(Cmd::CallAction(k));
             }
             Act::Toggle(what) => {
-                let id = self.model.target_id().unwrap_or_default();
+                let id = self.model.phone_target_id().unwrap_or_default();
                 let cur = self.model.phone.get(&id).map(|p| match what {
                     "dnd" => p.dnd,
                     "torch" => p.torch,
@@ -1883,7 +1883,7 @@ impl Island {
                 }
             }
             Act::Ringer => {
-                let id = self.model.target_id().unwrap_or_default();
+                let id = self.model.phone_target_id().unwrap_or_default();
                 let cur = self.model.phone.get(&id).map_or("normal".to_string(), |p| p.ringer.clone());
                 let next = match cur.as_str() {
                     "normal" => "vibrate",
@@ -1897,7 +1897,7 @@ impl Island {
                 }
             }
             Act::Mute => {
-                let id = self.model.target_id().unwrap_or_default();
+                let id = self.model.phone_target_id().unwrap_or_default();
                 let silent = self.model.phone.get(&id).is_some_and(|p| p.ringer == "silent");
                 let next = if silent { "normal" } else { "silent" };
                 self.flip_tile("mute", !silent);
@@ -1911,6 +1911,7 @@ impl Island {
             Act::CopyClip(i) => {
                 if let Some(c) = self.model.clips.get(i) {
                     self.cmds.push(Cmd::CopyText(c.text.clone()));
+                    self.model.echo = Some(c.text.clone());
                     self.copied = Some((i, 1.3));
                 }
             }
@@ -2036,7 +2037,7 @@ impl Island {
                 self.send_reply(key, text);
             }
             Act::Adb(what) => {
-                let id = self.model.target_id().unwrap_or_default();
+                let id = self.model.phone_target_id().unwrap_or_default();
                 let Some(r) = self.model.adb.get_mut(&id) else { return };
                 let cur = match what {
                     "wifi" => r.wifi,
@@ -2080,11 +2081,20 @@ impl Island {
 
     // ------------------------------------------------------------------------------------------------ events
 
+    /// Something was copied on this computer: it joins the history quietly, without opening the island.
+    pub fn copied_on_pc(&mut self, text: String) {
+        if self.model.copied_here(text) {
+            // The rows moved down: a "copied" mark would sit on the wrong one.
+            self.copied = self.copied.filter(|c| c.0 == usize::MAX);
+            self.dirty = true;
+        }
+    }
+
     /// What the engine reported: opens the island for what matters, when the user wants that.
     pub fn notices(&mut self, list: Vec<Notice>) {
         for n in list {
             let m = &self.cfg.modules;
-            let target = self.model.target_id();
+            let target = self.model.phone_target_id();
             if target.is_some() && self.asked_media != target && self.model.phone_media.is_none() {
                 self.asked_media = target;
                 self.cmds.push(Cmd::AskMedia);
@@ -2432,7 +2442,7 @@ impl Island {
                     58.0 + m.notifs.iter().skip(self.ui.notif_top).take(NOTIF_ROWS).map(|n| if self.ui.replying.as_deref() == Some(n.key.as_str()) { 136.0 } else { 54.0 }).sum::<f32>()
                 },
             ),
-            View::Page(Page::Clipboard) => (404.0, if m.clips.is_empty() { 140.0 } else { 116.0 + 38.0 * m.clips.len().min(3) as f32 }),
+            View::Page(Page::Clipboard) => (404.0, if m.clips.is_empty() { 140.0 } else { 116.0 + 38.0 * m.clips.len() as f32 }),
             View::Page(Page::Controls) if self.controls_pc() => {
                 let bright = if self.ui.pc.as_ref().is_some_and(|s| s.brightness.is_some()) { BRIGHT_ROW } else { 0.0 };
                 (404.0, TAB_H + controls_top(pc_control_keys(&self.cfg.pc_controls).len()) - 48.0 + 54.0 + bright)
@@ -2444,7 +2454,7 @@ impl Island {
             }
             View::Page(Page::Status) => (404.0, TAB_H + 124.0),
             View::Page(Page::Controls) => {
-                let n = control_keys(&self.cfg.controls, m.target_id().is_some_and(|id| m.adb.contains_key(&id))).len();
+                let n = control_keys(&self.cfg.controls, m.phone_target_id().is_some_and(|id| m.adb.contains_key(&id))).len();
                 (404.0, controls_top(n) + 66.0)
             }
             View::Call => (384.0, 92.0),
@@ -2944,7 +2954,7 @@ impl Island {
             lines: self.ui.lyrics.as_ref().filter(|(k, _)| Some(k) == key.as_ref()).map(|(_, l)| l.as_ref()),
             volume: self.player_volume(),
         };
-        let pc_ctl = (self.controls_pc(), self.cfg.modules.pc && self.model.target().is_some());
+        let pc_ctl = (self.controls_pc(), self.cfg.modules.pc && self.model.phone_target().is_some());
         let dock = self.dock();
         let mut d = Draw { cv, fonts: &mut self.fonts, hits: &mut self.hits, pal, pointer: self.pointer, pressed };
         match view {
@@ -3214,8 +3224,16 @@ fn draw_home(d: &mut Draw, m: &Model, cfg: &IslandConfig, body: R, media: Option
             }
             None => {
                 d.cv.circle(c.0, c.1, 22.0, color(d.pal.chip, 1.0), None);
-                icon(d.cv, if pc_mode { Icon::Desktop } else { Icon::Phone }, c.0, c.1, 22.0, color(d.pal.fg, 1.0), None);
+                let computer = pc_mode || m.target().is_some_and(|p| !m.is_phone(&p.id));
+                icon(d.cv, if computer { Icon::Desktop } else { Icon::Phone }, c.0, c.1, 22.0, color(d.pal.fg, 1.0), None);
             }
+        }
+        // Several devices: a floating switch on the picture's corner (the phones and the other computers).
+        let choices: Vec<Option<String>> = m.choices().iter().map(|p| p.map(|p| p.id.clone())).collect();
+        let multi = choices.len() > 1;
+        if multi {
+            d.cv.circle(c.0 + 15.0, c.1 + 14.0, 11.0, color(d.pal.accent, 1.0), None);
+            icon(d.cv, Icon::Swap, c.0 + 15.0, c.1 + 14.0, 15.0, color(d.pal.chip, 1.0), None);
         }
         let tx = body.x + PAD + 58.0;
         match m.target() {
@@ -3235,13 +3253,10 @@ fn draw_home(d: &mut Draw, m: &Model, cfg: &IslandConfig, body: R, media: Option
                 let room = right - col - 16.0 - tx;
                 d.add(R::new(body.x + PAD, y, room + 58.0, 48.0), Act::Device);
                 d.text_in(&p.name, tx, mid - 3.0, room, 15.5, Weight::Bold, 1.0);
-                let multi = m.phones().len() > 1;
-                // Several phones: a floating switch on the picture's corner and which one of them this is.
+                // Which of the choices this is.
                 let sub = if multi {
-                    let at = m.phones().iter().position(|x| x.id == p.id).unwrap_or(0) + 1;
-                    d.cv.circle(c.0 + 15.0, c.1 + 14.0, 11.0, color(d.pal.accent, 1.0), None);
-                    icon(d.cv, Icon::Swap, c.0 + 15.0, c.1 + 14.0, 15.0, color(d.pal.chip, 1.0), None);
-                    format!("{} · {at}/{}", t("Conectado", "Connected"), m.phones().len())
+                    let at = choices.iter().position(|x| x.as_ref() == Some(&p.id)).unwrap_or(0) + 1;
+                    format!("{} · {at}/{}", t("Conectado", "Connected"), choices.len())
                 } else {
                     t("Conectado", "Connected").to_string()
                 };
@@ -3277,6 +3292,10 @@ fn draw_home(d: &mut Draw, m: &Model, cfg: &IslandConfig, body: R, media: Option
                 d.text(&time, body.right() - PAD - 4.0 - w, mid + 7.0, 20.0, Weight::Bold, 1.0);
                 d.text_in(&tools::long_date(date), tx, mid - 3.0, body.w - 2.0 * PAD - 58.0 - w - 16.0, 15.5, Weight::Bold, 1.0);
                 d.text_in(&sub, tx, mid + 15.0, body.w - 2.0 * PAD - 58.0 - w - 16.0, 12.5, Weight::Regular, 0.6);
+                // Added after the row: the picture switches, the rest of the row opens what it did.
+                if multi {
+                    d.add(R::new(body.x + PAD, y, 52.0, 48.0), Act::Device);
+                }
             }
             None => {
                 d.add(R::new(body.x + PAD, y, body.w - 2.0 * PAD - 84.0, 48.0), Act::Device);
@@ -3767,15 +3786,16 @@ fn draw_clipboard(d: &mut Draw, m: &Model, body: R, copied: Option<(usize, f32)>
     // Seconds since the last copy or send (the "copied" state lasts 1.3 s).
     let since = copied.map(|(i, left)| (i, 1.3 - left, left));
     let (accent, on) = (d.pal.accent, d.pal.on_accent);
-    if m.target().is_some() {
+    if let Some(to) = m.target() {
+        let phone = m.is_phone(&to.id);
         // "Send" and "Sent" swap places: the old label leaves upwards, the new one rises.
         let e = since.filter(|s| s.0 == usize::MAX).map_or(0.0, |(_, t0, left)| smooth((t0 / 0.38).min(left / 0.38).min(1.0)));
         let down = d.is_down(r);
         let rr = if down { r.inflate(-1.5) } else { r };
         let fill = if down { mix(accent, d.pal.fg, 0.28) } else if d.hot(r) { mix(accent, d.pal.fg, 0.16) } else { accent };
         d.cv.squircle(rr, rr.h / 2.0, color(fill, 1.0), None);
-        let send = t("Enviar mi portapapeles al teléfono", "Send my clipboard to the phone");
-        let sent = t("Enviado al teléfono", "Sent to the phone");
+        let send = if phone { t("Enviar mi portapapeles al teléfono", "Send my clipboard to the phone") } else { t("Enviar mi portapapeles al otro equipo", "Send my clipboard to the other computer") };
+        let sent = if phone { t("Enviado al teléfono", "Sent to the phone") } else { t("Enviado", "Sent") };
         if e < 0.999 {
             let w = d.fonts.measure(send, 13.0, Weight::Medium);
             d.cv.text(d.fonts, send, r.cx() - w / 2.0, r.cy() + 4.6 - 12.0 * e, 13.0, Weight::Medium, on, 1.0 - e);
@@ -3790,7 +3810,7 @@ fn draw_clipboard(d: &mut Draw, m: &Model, body: R, copied: Option<(usize, f32)>
     } else {
         d.pill(r, t("Sin teléfono conectado", "No phone connected"), Act::OpenApp, d.pal.chip, d.pal.fg);
     }
-    for (i, c) in m.clips.iter().take(3).enumerate() {
+    for (i, c) in m.clips.iter().enumerate() {
         let row = R::new(body.x + PAD, body.y + 96.0 + i as f32 * 38.0, body.w - 2.0 * PAD, 34.0);
         let hot = d.hot(row);
         let down = d.is_down(row);
@@ -3811,14 +3831,16 @@ fn draw_clipboard(d: &mut Draw, m: &Model, body: R, copied: Option<(usize, f32)>
         let tag = t("Copiado", "Copied");
         let tag_w = d.fonts.measure(tag, 12.0, Weight::Bold);
         let shown = smooth(k_in) * k_out;
-        d.text_in(&c.text, row.x + 38.0, row.cy() + 4.6, row.w - 52.0 - if shown > 0.0 { tag_w + 10.0 } else { 0.0 }, 13.0, Weight::Regular, 0.95);
+        // One line whatever was copied; only its start fits.
+        let line = c.text.chars().take(200).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        d.text_in(&line, row.x + 38.0, row.cy() + 4.6, row.w - 52.0 - if shown > 0.0 { tag_w + 10.0 } else { 0.0 }, 13.0, Weight::Regular, 0.95);
         if shown > 0.001 {
             d.cv.text(d.fonts, tag, row.right() - 14.0 - tag_w + 10.0 * (1.0 - shown), row.cy() + 4.4, 12.0, Weight::Bold, SUCCESS, shown);
         }
         d.add(row, Act::CopyClip(i));
     }
     if m.clips.is_empty() {
-        d.cv.text_centered(d.fonts, t("Lo que copies en el teléfono aparece aquí", "What you copy on the phone shows up here"), body.cx(), (r.bottom() + body.bottom()) / 2.0 + 4.4, 12.5, Weight::Regular, d.pal.fg, 0.5);
+        d.cv.text_centered(d.fonts, t("Lo que copies aparece aquí", "What you copy shows up here"), body.cx(), (r.bottom() + body.bottom()) / 2.0 + 4.4, 12.5, Weight::Regular, d.pal.fg, 0.5);
     }
 }
 
@@ -4152,7 +4174,7 @@ fn draw_controls(d: &mut Draw, m: &Model, (list, pc_list): (&str, &str), body: R
         header(d, body, t("Controles del teléfono", "Phone controls"));
     }
     let fx = &ui.tiles;
-    let Some(id) = m.target_id() else {
+    let Some(id) = m.phone_target_id() else {
         d.cv.text_centered(d.fonts, t("Sin teléfono conectado", "No phone connected"), body.cx(), body.cy() + 14.0, 13.5, Weight::Medium, d.pal.fg, 0.6);
         return;
     };
@@ -4717,6 +4739,7 @@ fn draw_transfer(d: &mut Draw, m: &Model, body: R, id: &str, clock: f64, mo: &Mo
         }
         return;
     }
+    let to_phone = m.batches.find(&x.id).is_none_or(|b| m.is_phone(&b.peer_id));
     let ic = match (&x.state, x.incoming) {
         (XState::Done, _) => Icon::Check,
         (XState::Failed(_), _) => Icon::Close,
@@ -4743,7 +4766,7 @@ fn draw_transfer(d: &mut Draw, m: &Model, body: R, id: &str, clock: f64, mo: &Mo
                 (false, false) => verb.to_string(),
             }
         }
-        XState::Done => if x.incoming { t("Archivo recibido", "File received").into() } else { t("Enviado al teléfono", "Sent to the phone").into() },
+        XState::Done => if x.incoming { t("Archivo recibido", "File received").into() } else if to_phone { t("Enviado al teléfono", "Sent to the phone").into() } else { t("Enviado", "Sent").into() },
         XState::Failed(msg) => if msg.is_empty() { t("No se pudo completar", "Could not finish").to_string() } else { msg.clone() },
     };
     d.text_in(&line, tx, body.y + 50.0, tw, 12.5, Weight::Regular, 0.62);

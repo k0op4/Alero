@@ -4,13 +4,13 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::core::{IInspectable, Interface, Ref};
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{NotificationData, ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 
@@ -360,23 +360,62 @@ pub fn get_clipboard() -> String {
         if OpenClipboard(None).is_err() {
             return String::new();
         }
-        let mut out = String::new();
-        if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
-            let g = HGLOBAL(h.0);
-            let p = GlobalLock(g) as *const u16;
-            if !p.is_null() {
-                let max = GlobalSize(g) / 2;
-                let mut n = 0;
-                while n < max && *p.add(n) != 0 {
-                    n += 1;
-                }
-                out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
-                let _ = GlobalUnlock(g);
-            }
-        }
+        let out = open_clipboard_text();
         let _ = CloseClipboard();
         out
     }
+}
+
+/// What was copied since `seen` (the clipboard's sequence number), for the island's history. None when nothing is
+/// new, when it is not text, or when its owner asks history tools to leave it alone (password managers).
+pub fn copied_text(seen: &mut u32) -> Option<String> {
+    unsafe {
+        let now = GetClipboardSequenceNumber();
+        // Held by another program: asked again next time.
+        if now == *seen || OpenClipboard(None).is_err() {
+            return None;
+        }
+        *seen = now;
+        let out = if clipboard_is_private() { String::new() } else { open_clipboard_text() };
+        let _ = CloseClipboard();
+        (!out.is_empty()).then_some(out)
+    }
+}
+
+/// The text of the clipboard this thread has open.
+unsafe fn open_clipboard_text() -> String {
+    let mut out = String::new();
+    if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
+        let g = HGLOBAL(h.0);
+        let p = GlobalLock(g) as *const u16;
+        if !p.is_null() {
+            let max = GlobalSize(g) / 2;
+            let mut n = 0;
+            while n < max && *p.add(n) != 0 {
+                n += 1;
+            }
+            out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            let _ = GlobalUnlock(g);
+        }
+    }
+    out
+}
+
+/// The formats Windows' own history (Win+V) obeys, for the clipboard this thread has open.
+unsafe fn clipboard_is_private() -> bool {
+    let has = |name: PCWSTR| IsClipboardFormatAvailable(RegisterClipboardFormatW(name)).is_ok();
+    if has(w!("ExcludeClipboardContentFromMonitorProcessing")) || has(w!("Clipboard Viewer Ignore")) {
+        return true;
+    }
+    let Ok(h) = GetClipboardData(RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"))) else { return false };
+    let g = HGLOBAL(h.0);
+    let p = GlobalLock(g) as *const u32;
+    if p.is_null() {
+        return false;
+    }
+    let no = GlobalSize(g) >= 4 && p.read_unaligned() == 0;
+    let _ = GlobalUnlock(g);
+    no
 }
 
 /// "11" for builds 22000+, else "10".

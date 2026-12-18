@@ -61,6 +61,10 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
   bool _foreground = true;
   Timer? _tick;
   double? _seek, _vol;
+  // The computer's volume bar: it follows the finger live, and keeps the chosen value until the next state.
+  Timer? _volHold;
+  bool? _mutedTap;
+  final _volSent = Stopwatch();
 
   // What the cover is: its width/height (a video thumbnail is wide) and, in the Expressive color style, a
   // palette taken from it. Worked out once per cover, off the build.
@@ -164,6 +168,7 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
+    _volHold?.cancel();
     if (widget.computer) widget.hub.remote.unwatchMedia(widget.peerId);
     super.dispose();
   }
@@ -175,7 +180,7 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
 
   void _command(String action, {int? position, int? value}) {
     if (widget.computer) {
-      widget.hub.remote.media(widget.peerId, action);
+      widget.hub.remote.media(widget.peerId, action, value: value);
     } else {
       widget.hub.mediaCmd(
         widget.peerId,
@@ -186,7 +191,87 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
     }
   }
 
-  Widget _pcVolume() => Row(
+  void _dragVolume(double v) {
+    _volHold?.cancel();
+    setState(() {
+      _vol = v;
+      _mutedTap = null;
+    });
+    if (widget.computer &&
+        (!_volSent.isRunning || _volSent.elapsedMilliseconds >= 100)) {
+      _volSent
+        ..reset()
+        ..start();
+      _command('volume', value: v.round());
+    }
+  }
+
+  void _dropVolume(double v) {
+    _command('volume', value: v.round());
+    if (!widget.computer) {
+      setState(() => _vol = null);
+      return;
+    }
+    _holdVolume();
+  }
+
+  /// What the finger chose stays on screen until the computer's next state says it.
+  void _holdVolume() {
+    _volHold?.cancel();
+    _volHold = Timer(const Duration(seconds: 2), () {
+      if (mounted) {
+        setState(() {
+          _vol = null;
+          _mutedTap = null;
+        });
+      }
+    });
+  }
+
+  /// The computer's volume: a bar next to mute, whose icon says what is heard now. Older computers do not say
+  /// their level: buttons then.
+  Widget _pcVolume(MediaState? m) {
+    if (m == null || m.volumeMax <= 0) return _pcVolumeButtons();
+    final level = _vol ?? m.volume.toDouble();
+    final muted = _mutedTap ?? (_vol == null && m.muted);
+    return Row(
+      children: [
+        IconButton(
+          tooltip: tx(muted ? 'Quitar silencio' : 'Silenciar'),
+          onPressed: () {
+            _command('mute');
+            setState(() => _mutedTap = !muted);
+            _holdVolume();
+          },
+          icon: Icon(
+            muted || level <= 0
+                ? FluentIcons.speaker_mute_24_regular
+                : level < m.volumeMax / 2
+                ? FluentIcons.speaker_1_24_regular
+                : FluentIcons.speaker_2_24_regular,
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            value: level.clamp(0, m.volumeMax.toDouble()),
+            max: m.volumeMax.toDouble(),
+            semanticFormatterCallback: (v) =>
+                tr('Volumen {} de {}', [v.round(), m.volumeMax]),
+            onChanged: _dragVolume,
+            onChangeEnd: _dropVolume,
+          ),
+        ),
+        Text(
+          '${level.round()}%',
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _pcVolumeButtons() => Row(
     mainAxisAlignment: MainAxisAlignment.center,
     children: [
       IconButton(
@@ -401,11 +486,8 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
                     VolumePill(
                       value: _vol ?? cm.volume.toDouble(),
                       max: cm.volumeMax.toDouble(),
-                      onChanged: (v) => setState(() => _vol = v),
-                      onChangeEnd: (v) {
-                        _command('volume', value: v.round());
-                        setState(() => _vol = null);
-                      },
+                      onChanged: _dragVolume,
+                      onChangeEnd: _dropVolume,
                     ),
                   ],
                 ],
@@ -437,7 +519,7 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
                 ? 'Reproduce música o un vídeo en el ordenador.'
                 : 'Reproduce música o un vídeo en el teléfono y aparecerá aquí.',
           ),
-          if (widget.computer) _pcVolume(),
+          if (widget.computer) _pcVolume(m),
         ],
       );
     } else {
@@ -611,7 +693,7 @@ class _MediaPanelState extends State<MediaPanel> with WidgetsBindingObserver {
               ],
             );
       final volume = widget.computer
-          ? _pcVolume()
+          ? _pcVolume(m)
           : m.volumeMax <= 0
           ? null
           : Row(

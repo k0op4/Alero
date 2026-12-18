@@ -33,15 +33,19 @@ class PhonePage extends StatelessWidget {
     builder: (context, _) {
       // ADB can control a previously paired phone even when Alero's app
       // session is offline; the two connection systems are independent.
+      final picked = hub.pickedPeer;
       final phone =
-          hub.connectedPhone ??
+          hub.activePhone ??
           (allowPairedOffline
-              ? hub.peers
-                        .where(
-                          (p) => p.trusted && hub.info[p.id]?.phone == true,
-                        )
-                        .firstOrNull ??
-                    hub.peers.where((p) => p.trusted).firstOrNull
+              ? (picked != null
+                    ? (hub.info[picked.id]?.phone == true ? picked : null)
+                    : hub.peers
+                              .where(
+                                (p) =>
+                                    p.trusted && hub.info[p.id]?.phone == true,
+                              )
+                              .firstOrNull ??
+                          hub.peers.where((p) => p.trusted).firstOrNull)
               : null);
       return SafeArea(
         child: Padding(

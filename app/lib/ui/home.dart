@@ -14,6 +14,7 @@ import 'phone_home.dart';
 import 'screen.dart';
 import 'settings.dart' show showAppearance;
 import 'shell.dart';
+import 'setup.dart';
 import 'theme.dart';
 import 'controls.dart';
 import 'widgets.dart';
@@ -102,6 +103,7 @@ class HomeScreen extends StatelessWidget {
     final online = main?.state == pb.PeerState.connected;
     final info = main == null ? null : hub.info[main.id];
     final phone = info?.phone ?? false;
+    final ios = info?.os == 'iOS'; // an iPhone shares no media, notifications or controls with the computer
 
     if (main == null) {
       return ScreenFrame(
@@ -222,6 +224,7 @@ class HomeScreen extends StatelessWidget {
     }
 
     Widget? tile(String t, {bool placeholder = false}) => switch (t) {
+      'media' || 'controls' || 'notifs' when ios => null,
       'device' => hero,
       'media' => swap(
         t,
@@ -274,7 +277,7 @@ class HomeScreen extends StatelessWidget {
     final dashboard = <Widget>[
       if (hub.startError.isNotEmpty) ...[ErrorBanner(hub.startError), gap],
       _DevicePicker(hub, main),
-      if (isPhone && !hub.notifAccess) ...[_AccessHint(hub), gap],
+      if (isAndroidUi && !hub.notifAccess) ...[_AccessHint(hub), gap],
       // Changing between one and two columns fades instead of jumping while the window is resized.
       AnimatedSwitcher(
         duration: motion(context, const Duration(milliseconds: 220)),
@@ -456,6 +459,12 @@ class _Welcome extends StatelessWidget {
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: Gap.xl),
+            if (isPhone) ...[
+              Text('¿Aún no tienes Alero en el PC?', style: t.titleSmall),
+              const SizedBox(height: Gap.s),
+              const PcDownload(),
+              const SizedBox(height: Gap.xl),
+            ],
             FilledButton.icon(
               onPressed: () => go(Section.devices),
               icon: const Icon(FluentIcons.link_add_24_regular, size: 18),
@@ -523,7 +532,7 @@ class _Hero extends StatelessWidget {
               icon: const Icon(FluentIcons.clipboard_arrow_right_24_regular, size: 18),
               label: const FitLabel('Portapapeles'),
             ),
-            if (phone)
+            if (phone && info?.os != 'iOS') // iOS gives no way to view or drive its screen
               OutlinedButton.icon(
                 onPressed: online ? () => openScreen(context, hub, p) : null,
                 icon: const Icon(FluentIcons.cast_24_regular, size: 18),

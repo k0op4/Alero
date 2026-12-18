@@ -498,14 +498,7 @@ class _ExplorerScreenState extends State<ExplorerScreen> {
   int _depth = 0;
   bool _forward = true;
 
-  pb.Peer? get _phone => hub.peers
-      .where(
-        (p) =>
-            p.trusted &&
-            p.state == pb.PeerState.connected &&
-            hub.info[p.id]?.phone == true,
-      )
-      .firstOrNull;
+  pb.Peer? get _phone => hub.activePhone;
 
   @override
   void initState() {
@@ -1305,7 +1298,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
   }
 
   void _ensure() {
-    final p = hub.connectedPhone;
+    final p = hub.activePhone;
     if (p != null &&
         (fs.peerId != p.id ||
             (fs.roots.isEmpty && !fs.loading && fs.error == null))) {

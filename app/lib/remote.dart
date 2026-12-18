@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'generated_cover.dart' show iphoneName;
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show Color;
@@ -63,7 +64,10 @@ class PeerInfo {
     model: model,
     device: j['device'] as String? ?? '',
     product: j['product'] as String? ?? '',
-    marketName: j['marketName'] as String? ?? '',
+    // An iPhone sends its machine id (iPhone12,1); the name comes from that, also from the builds before 3.1.4+.
+    marketName: (j['marketName'] as String?)?.isNotEmpty == true
+        ? j['marketName'] as String
+        : iphoneName(j['device'] as String? ?? ''),
   );
   String get os => j['os'] as String? ?? '';
   String get osVersion => j['osVersion'] as String? ?? '';
@@ -378,6 +382,7 @@ class MediaState {
       at = (j['at'] as num?)?.toInt() ?? 0,
       volume = (j['volume'] as num?)?.toInt() ?? 0,
       volumeMax = (j['volumeMax'] as num?)?.toInt() ?? 0,
+      muted = j['muted'] == true,
       speed = (j['speed'] as num?)?.toDouble() ?? 1,
       actions = (j['actions'] as num?)?.toInt(),
       receivedAt = DateTime.now().millisecondsSinceEpoch,
@@ -389,6 +394,9 @@ class MediaState {
   final bool cast;
   final String app, pkg, title, artist, album;
   final int duration, position, at, volume, volumeMax;
+
+  /// A computer's output is silenced (its volume level stays what it was).
+  final bool muted;
   final Uint8List? art;
 
   /// The player's logo, sent by a computer (a phone's apps come by package, see `Hub.appIcons`).

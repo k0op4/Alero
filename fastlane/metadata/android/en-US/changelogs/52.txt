@@ -1,0 +1,1 @@
+A setup that helps you install Alero on your computer and pair it, a volume slider for the computer, and fixes for sending, tab switching and Alero Island between computers.

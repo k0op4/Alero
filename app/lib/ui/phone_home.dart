@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -49,7 +50,9 @@ class _QuickActionsState extends State<QuickActions> {
       _Small(
         FluentIcons.arrow_upload_24_regular,
         'Enviar',
-        online ? () => hub.send(peer.id) : null,
+        online
+            ? (Platform.isIOS ? () => _sendMenu(context) : () => hub.send(peer.id))
+            : null,
         primary: true,
       ),
       _Small(
@@ -91,6 +94,43 @@ class _QuickActionsState extends State<QuickActions> {
           ),
         ],
       ],
+    );
+  }
+
+  /// iPhone: files, the photo library (no permission) or the camera, as one sheet.
+  Future<void> _sendMenu(BuildContext context) async {
+    Widget row(IconData icon, String title, String? sub, VoidCallback run) => ListTile(
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: sub == null ? null : Text(sub),
+      onTap: () {
+        Navigator.of(context).pop();
+        run();
+      },
+    );
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            row(FluentIcons.document_24_regular, 'Archivos', null, () => hub.send(peer.id)),
+            row(
+              FluentIcons.image_multiple_24_regular,
+              'Fotos y vídeos',
+              'Del carrete, sin dar permisos',
+              () => hub.sendPhotos(peer.id),
+            ),
+            row(
+              FluentIcons.camera_24_regular,
+              'Hacer una foto',
+              null,
+              () => hub.sendPhotos(peer.id, camera: true),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
