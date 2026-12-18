@@ -7,14 +7,12 @@ import 'expressive.dart';
 import 'qollqe_motion.dart';
 
 /// Phone layout switch; tests set it to render the Android UI on a computer.
-/// Android or iOS: the phone's own app (on iOS Alero is only a client of the computer).
-final bool isMobileOs = Platform.isAndroid || Platform.isIOS;
+final bool isMobileOs = Platform.isAndroid;
 
 bool isPhone = isMobileOs;
 
 /// The phone UI with Android's extras (notification access, SMS, calls, shared files, vault, permissions).
-/// An iPhone is only a client of the computer and has none of them.
-bool get isAndroidUi => isPhone && !Platform.isIOS;
+bool get isAndroidUi => isPhone;
 
 /// A phone with little memory (the 2 GB class, like a ZTE Blade A5): it gets one layer instead of two in page
 /// changes and shorter motion, so it moves as smoothly as a fast phone instead of dropping frames.
@@ -126,7 +124,7 @@ class SystemColor extends ValueNotifier<(Color, DynamicSchemeVariant)> {
       // Windows: the accent's hue, expanded like Material You (fidelity made saturated accents garish).
       if (accent != null) value = (accent, DynamicSchemeVariant.tonalSpot);
     } on Exception {
-      // keep the fallback (also iOS, where the plugin has no implementation)
+      // keep the fallback
     }
   }
 }

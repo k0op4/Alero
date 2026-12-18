@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'generated_cover.dart' show iphoneName;
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show Color;
@@ -64,10 +63,7 @@ class PeerInfo {
     model: model,
     device: j['device'] as String? ?? '',
     product: j['product'] as String? ?? '',
-    // An iPhone sends its machine id (iPhone12,1); the name comes from that, also from older builds.
-    marketName: (j['marketName'] as String?)?.isNotEmpty == true
-        ? j['marketName'] as String
-        : iphoneName(j['device'] as String? ?? ''),
+    marketName: j['marketName'] as String? ?? '',
   );
   String get os => j['os'] as String? ?? '';
   String get osVersion => j['osVersion'] as String? ?? '';

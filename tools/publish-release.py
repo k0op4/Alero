@@ -47,9 +47,7 @@ def exportable(name):
         raise ValueError('Unsafe archive path: ' + name)
     if path.suffix.lower() in {'.jks', '.keystore', '.pem', '.key'} or path.name.startswith('.env') or path.name == 'key.properties':
         raise ValueError('Signing material or environment secrets must not be tracked: ' + name)
-    # The iPhone port stays in the private repository.
-    private_only = ('app/ios/', '.github/workflows/ios.yml', 'docs/IOS.md')
-    return not (name.startswith(('.claude/', '.codex/') + private_only) or name in {'AGENTS.md', 'docs/DEVELOPMENT.md'})
+    return not (name.startswith(('.claude/', '.codex/')) or name in {'AGENTS.md', 'docs/DEVELOPMENT.md'})
 
 
 def spanish_readme(text, previous_version, version, title):

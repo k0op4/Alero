@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart' hide Icon, Text;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -340,17 +339,10 @@ class _SetupScreenState extends State<SetupScreen> {
   );
 
   /// The phone's extra step: Alero on the computer, without which there is nothing to connect to.
-  int get _last => isPhone ? (_ios ? 2 : 3) : 2;
-
-  /// iOS has the phone's steps without the Android permissions page.
-  bool get _ios => Platform.isIOS;
+  int get _last => isPhone ? 3 : 2;
 
   /// 0 welcome, 1 Alero on the computer (phone), 2 permissions or options, 3 pairing.
-  int get _page => _ios
-      ? (_step < 2 ? _step : 3)
-      : isPhone || _step == 0
-      ? _step
-      : _step + 1;
+  int get _page => isPhone || _step == 0 ? _step : _step + 1;
 
   /// The pairing question and its errors belong to the app behind the setup: it is finished first.
   Future<void> _scan() async {
@@ -628,10 +620,6 @@ class _SetupScreenState extends State<SetupScreen> {
                                   3,
                                   tx('Pulsa «Escanear código QR» y confirma en el PC.'),
                                 ),
-                                if (_ios)
-                                  const Text(
-                                    'iOS te pedirá permiso para usar la red local: acéptalo.',
-                                  ),
                               ],
                               if (_page == 3 && !isPhone)
                                 const Text(

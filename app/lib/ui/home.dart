@@ -103,7 +103,6 @@ class HomeScreen extends StatelessWidget {
     final online = main?.state == pb.PeerState.connected;
     final info = main == null ? null : hub.info[main.id];
     final phone = info?.phone ?? false;
-    final ios = info?.os == 'iOS'; // an iPhone shares no media, notifications or controls with the computer
 
     if (main == null) {
       return ScreenFrame(
@@ -224,7 +223,6 @@ class HomeScreen extends StatelessWidget {
     }
 
     Widget? tile(String t, {bool placeholder = false}) => switch (t) {
-      'media' || 'controls' || 'notifs' when ios => null,
       'device' => hero,
       'media' => swap(
         t,
@@ -532,7 +530,7 @@ class _Hero extends StatelessWidget {
               icon: const Icon(FluentIcons.clipboard_arrow_right_24_regular, size: 18),
               label: const FitLabel('Portapapeles'),
             ),
-            if (phone && info?.os != 'iOS') // iOS gives no way to view or drive its screen
+            if (phone)
               OutlinedButton.icon(
                 onPressed: online ? () => openScreen(context, hub, p) : null,
                 icon: const Icon(FluentIcons.cast_24_regular, size: 18),

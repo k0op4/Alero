@@ -381,7 +381,7 @@ class _ShellState extends State<Shell>
     }
   }
 
-  /// The phone sections show the picked device's own data. A picked computer, or an iPhone, has none of it: say so
+  /// The phone sections show the picked device's own data. A picked computer has none of it: say so
   /// instead of showing another phone's messages and files.
   Widget? _noPhoneData() {
     final picked = hub.pickedPeer;
@@ -395,19 +395,6 @@ class _ShellState extends State<Shell>
       Section.explorer,
     }.contains(_section)) {
       return null;
-    }
-    if (i.os == 'iOS') {
-      return const Align(
-        alignment: Alignment.topCenter,
-        child: Padding(
-          padding: EdgeInsets.all(Gap.xxl),
-          child: EmptyState(
-            icon: FluentIcons.phone_24_regular,
-            title: 'Un iPhone no comparte esto',
-            body: 'iOS no deja que una app comparta los mensajes, las llamadas, las notificaciones ni los archivos del teléfono con el ordenador. Con el iPhone puedes enviar archivos y usar el portapapeles.',
-          ),
-        ),
-      );
     }
     if (!i.phone) {
       return Align(

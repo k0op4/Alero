@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart' hide Icon, Text;
 import 'package:flutter/services.dart';
@@ -406,22 +405,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () => _rename(context),
           ),
           SettingTile(title: 'Dirección en la red', subtitle: _ip),
-          if (Platform.isIOS)
-            SettingTile(
-              title: 'Fondo del iPhone en el ordenador',
-              subtitle: 'iOS no deja leer tu fondo de pantalla: elige una foto y el ordenador la dibujará dentro de la imagen de tu iPhone.',
-              trailing: const Icon(FluentIcons.image_24_regular),
-              onTap: () async {
-                final picked = await Native.pickPhotos();
-                if (picked.isNotEmpty) await hub.setIosWallpaper(picked.first);
-              },
-            ),
-          if (Platform.isIOS)
-            SettingTile(
-              title: 'Quitar el fondo',
-              trailing: const Icon(FluentIcons.dismiss_24_regular),
-              onTap: () => hub.setIosWallpaper(null),
-            ),
           SettingTile(
             title: 'Configuración inicial',
             subtitle: 'Revisar nombre, permisos y emparejamiento.',

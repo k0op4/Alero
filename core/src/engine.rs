@@ -1332,14 +1332,14 @@ impl Engine {
         thread::spawn(move || {
             let mut listener = listener;
             loop {
-                let c = next_conn(&listener, port);
+                let c = next_conn(&listener);
                 if me.stop.load(Ordering::Relaxed) {
                     break;
                 }
                 let tcp = match c {
                     Ok(t) => t,
                     Err(e) => {
-                        // The socket is gone (iOS closes a suspended app's): bind again, or nobody can dial in.
+                        // The socket is gone: bind again, or nobody can dial in.
                         me.log(format!("listener lost ({e}); binding TCP {port} again"));
                         match rebind(listener, port, &me.stop) {
                             Some(l) => {
@@ -1734,40 +1734,10 @@ fn unadmit(m: &mut HashMap<IpAddr, usize>, ip: IpAddr) {
 }
 
 /// The next connection to the listener. Errors mean the listening socket is no longer usable.
-#[cfg(not(target_os = "ios"))]
-fn next_conn(l: &TcpListener, _port: u16) -> io::Result<TcpStream> {
+fn next_conn(l: &TcpListener) -> io::Result<TcpStream> {
     loop {
         match l.accept() {
             Ok((s, _)) => return Ok(s),
-            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-/// iOS closes the listening socket of a suspended app and the pending accept never learns of it: the phone keeps
-/// dialing out, but a computer's connection to it is refused (a send from the PC fails after a reconnect). So the
-/// wait is polled and, every 3 s, the port is tried from inside: a refusal is an error and the caller binds again.
-#[cfg(target_os = "ios")]
-fn next_conn(l: &TcpListener, port: u16) -> io::Result<TcpStream> {
-    l.set_nonblocking(true)?;
-    let mut idle = 0u32;
-    loop {
-        match l.accept() {
-            Ok((s, from)) => {
-                if from.ip().is_loopback() {
-                    continue; // our own probe
-                }
-                s.set_nonblocking(false)?;
-                return Ok(s);
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(100));
-                idle += 1;
-                if idle % 30 == 0 && TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_err() {
-                    return Err(io::ErrorKind::NotConnected.into());
-                }
-            }
             Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
             Err(e) => return Err(e),
         }

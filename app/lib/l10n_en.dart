@@ -3,19 +3,6 @@
 // test/l10n_test.dart checks that both sides have the same slots.
 
 const Map<String, String> kEnglish = {
-  'iOS te pedirá permiso para usar la red local: acéptalo.':
-      'iOS will ask to use the local network: allow it.',
-  'Archivos': 'Files',
-  'Fotos y vídeos': 'Photos and videos',
-  'Hacer una foto': 'Take a photo',
-  'Del carrete, sin dar permisos': 'From your library, no permission needed',
-  'Fondo del iPhone en el ordenador': 'iPhone wallpaper on the computer',
-  'iOS no deja leer tu fondo de pantalla: elige una foto y el ordenador la dibujará dentro de la imagen de tu iPhone.':
-      'iOS does not let apps read your wallpaper: pick a photo and the computer will draw it inside your iPhone\'s picture.',
-  'Quitar el fondo': 'Remove wallpaper',
-  'Un iPhone no comparte esto': 'An iPhone does not share this',
-  'iOS no deja que una app comparta los mensajes, las llamadas, las notificaciones ni los archivos del teléfono con el ordenador. Con el iPhone puedes enviar archivos y usar el portapapeles.':
-      'iOS does not let an app share the phone\'s messages, calls, notifications or files with the computer. With the iPhone you can send files and use the clipboard.',
   '{} es un ordenador': '{} is a computer',
   'Elige un teléfono en Inicio para ver sus mensajes, llamadas, notificaciones y archivos.':
       'Pick a phone in Home to see its messages, calls, notifications and files.',

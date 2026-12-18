@@ -85,7 +85,7 @@ enum Backend {
 
 static BACKEND: Mutex<Option<Arc<Backend>>> = Mutex::new(None);
 static SINK: Mutex<Option<StreamSink<Event>>> = Mutex::new(None);
-const REMOTE: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
+const REMOTE: bool = cfg!(not(target_os = "android"));
 
 fn emit(e: Event) {
     // No UI attached (or it went away): drop the event; the UI re-reads state when it attaches.

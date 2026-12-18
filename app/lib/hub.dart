@@ -319,9 +319,7 @@ class Hub extends ChangeNotifier {
     final file = await generatedCover(
       dir,
       id.key,
-      apple: i.manufacturer.toLowerCase() == 'apple',
       lenses: RegExp('pro', caseSensitive: false).hasMatch(l.name) ? 3 : 2,
-      vertical: RegExp(r'iPhone (11|XR)$').hasMatch(l.name),
     );
     if (file == null || _lookKey[peerId] != id.key || look[peerId]?.file != null) return;
     look[peerId] = DeviceLook(l.name, file: file, body: l.body);
@@ -465,16 +463,13 @@ class Hub extends ChangeNotifier {
     );
     final dl = Platform.isAndroid
         ? '${(await getApplicationSupportDirectory()).path}/incoming' // moved to Downloads by Native.publish
-        : Platform.isIOS
-        ? '${(await getApplicationDocumentsDirectory()).path}/Alero' // shown in the Files app
         : '${(await getDownloadsDirectory())?.path ?? '${Platform.environment['HOME']}/Downloads'}${Platform.pathSeparator}Alero';
     downloads = Platform.isAndroid ? 'Descargas/Alero' : dl;
     _settings = File('${data.path}/settings.json');
-    _paperPath = '${data.path}/ios-wallpaper.jpg';
     final s = _readSettings();
     name = s['name'] as String? ?? await Native.deviceName();
     autoAccept = s['autoAccept'] as bool? ?? true;
-    checkUpdates = s['checkUpdates'] as bool? ?? !Platform.isIOS;
+    checkUpdates = s['checkUpdates'] as bool? ?? true;
     sounds = s['sounds'] as bool? ?? true;
     Haptic.on = s['haptics'] as bool? ?? true;
     setupDone = s['setupDone'] == true;
@@ -1098,7 +1093,6 @@ class Hub extends ChangeNotifier {
   /// service; each answers by itself when it sees us connect, this covers a window opened later).
   void _hello(String peerId) {
     _send(peerId, 'pb.x.info.request', {});
-    _announceIos(peerId);
     // A request sent the moment the link comes up can be lost, and the other side only pushes again when its info
     // changes: the phone asks again until the computer's info arrives.
     if (isMobileOs) {
@@ -1110,60 +1104,6 @@ class Hub extends ChangeNotifier {
         });
       }
     }
-  }
-
-  /// iOS has no native service to answer `pb.x.info.request`: the app says what this device is, so the computer
-  /// shows an iPhone (and not an unnamed computer).
-  Future<void> _announceIos(String peerId) async {
-    if (!Platform.isIOS) return;
-    final d = await Native.iosInfo();
-    final level = (d['battery'] as int?) ?? -1;
-    await _send(peerId, 'pb.x.info', {
-      'kind': 'phone',
-      'manufacturer': 'Apple',
-      'brand': 'Apple',
-      'model': d['model'] ?? 'iPhone',
-      'marketName': iphoneName('${d['machine'] ?? ''}'),
-      'device': d['machine'] ?? '',
-      'os': 'iOS',
-      'osVersion': d['version'] ?? '',
-      'battery': {'level': level < 0 ? -1 : level, 'charging': d['charging'] == true},
-      'storage': {'free': d['storageFree'] ?? 0, 'total': d['storageTotal'] ?? 0},
-      'screen': d['screen'],
-      'network': 'wifi',
-      'wallpaper': {'custom': await _iosWallpaper().exists()},
-    });
-    final paper = _iosWallpaper();
-    if (await paper.exists()) {
-      await _send(peerId, 'pb.x.wallpaper', {'jpeg': base64Encode(await paper.readAsBytes())});
-    }
-  }
-
-  String _paperPath = '';
-  File _iosWallpaper() => File(_paperPath);
-
-  /// iOS: the photo the computer draws inside this iPhone's picture (iOS gives apps no access to the real wallpaper).
-  /// null removes it. Goes to every connected computer right away.
-  Future<void> setIosWallpaper(String? photo) async {
-    final file = _iosWallpaper();
-    if (photo == null) {
-      if (await file.exists()) await file.delete();
-    } else {
-      final jpeg = await Native.scaleJpeg(photo);
-      if (jpeg == null) return;
-      await file.writeAsBytes(jpeg);
-    }
-    for (final p in peers.where(_online)) {
-      _announceIos(p.id);
-    }
-  }
-
-  /// iOS: photo library or camera instead of the file picker; what is chosen goes to [peerId].
-  Future<void> sendPhotos(String peerId, {bool camera = false}) async {
-    final paths = camera
-        ? [?await Native.takePhoto()]
-        : await Native.pickPhotos();
-    if (paths.isNotEmpty) await sendPaths(peerId, paths);
   }
 
   /// How we reach a paired device, in words: a USB cable shows up as a loopback address.
@@ -1240,8 +1180,7 @@ class Hub extends ChangeNotifier {
         final cur = info[peerId];
         if (cur != null) info[peerId] = cur.withPower(b);
       case 'pb.x.info.request':
-        _announceIos(peerId);
-        return; // the daemon (computer) or the service (phone) answers, window or not; on iOS it is this app
+        return; // the daemon (computer) or the service (phone) answers, window or not
       case 'pb.x.remote.state':
         final cur = info[peerId];
         if (cur != null) info[peerId] = cur.withAllowed(b['allowed'] == true);
