@@ -1,11 +1,11 @@
 # Cambios
 
-## 3.1.4 (3.1.4) — 2026-12-17
+## 3.1.5 (3.1.5) — 2026-12-17
 
 ### New
 
 - **First-run setup on the phone:** it now starts by getting Alero onto the computer, with the download link to send, copy or open, then goes through permissions and pairing with the QR code. The buttons stay at the bottom of the screen on every step, and the empty home screen shows the same link.
-- **Computer volume slider** under Reproduciendo on Android, with mute. The icon shows what is really heard. The computer needs 3.1.4 too; with an older one the volume buttons stay.
+- **Computer volume slider** under Reproduciendo on Android, with mute. The icon shows what is really heard. The computer needs 3.1.5 too; with an older one the volume buttons stay.
 - **Alero Island:** a Portapapeles page with the computer's recent clipboard history (Windows and Linux; password managers are left out).
 - **First-run setup:** animated steps, in light and dark themes.
 - **Each device shows its own things.** Mensajes, Llamadas, Notificaciones, Fotos, Explorador and the unread counters follow the device picked in Inicio, instead of always showing the first connected phone. A computer, or a phone that does not share those, says so instead of showing another device's data.

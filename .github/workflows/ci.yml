@@ -11,7 +11,7 @@ permissions:
 jobs:
   checks:
     if: contains(fromJSON('["k0op4/Alero-Private","k0op4/Alero"]'), github.repository)
-    runs-on: ${{ github.repository == 'k0op4/Alero-Private' && fromJSON('["self-hosted","alero-private"]') || 'windows-latest' }}
+    runs-on: ${{ github.repository == 'k0op4/Alero-Private' && fromJSON('["self-hosted","alero-private"]') || 'windows-2022' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1

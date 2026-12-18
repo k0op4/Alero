@@ -64,7 +64,7 @@ class PeerInfo {
     model: model,
     device: j['device'] as String? ?? '',
     product: j['product'] as String? ?? '',
-    // An iPhone sends its machine id (iPhone12,1); the name comes from that, also from the builds before 3.1.4+.
+    // An iPhone sends its machine id (iPhone12,1); the name comes from that, also from older builds.
     marketName: (j['marketName'] as String?)?.isNotEmpty == true
         ? j['marketName'] as String
         : iphoneName(j['device'] as String? ?? ''),
